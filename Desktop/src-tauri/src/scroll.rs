@@ -331,11 +331,11 @@ pub fn supported() -> bool {
     !(cfg!(target_os = "linux") && (var("XDG_SESSION_TYPE") == "wayland" || var("WAYLAND_DISPLAY").contains("wayland")))
 }
 
-pub fn active(app: &AppHandle) -> bool { st(app).session.lock().unwrap().scroll.is_some() }
+pub fn active(app: &AppHandle) -> bool { st(app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner).scroll.is_some() }
 
 /// `save` keeps what has been stitched so far; otherwise the capture is thrown away.
 pub fn stop(app: &AppHandle, save: bool) {
-    if let Some(control) = st(app).session.lock().unwrap().scroll.as_ref() { control.request(if save { DONE } else { CANCELLED }); }
+    if let Some(control) = st(app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner).scroll.as_ref() { control.request(if save { DONE } else { CANCELLED }); }
 }
 
 #[tauri::command]
@@ -344,7 +344,7 @@ pub async fn scroll_stop(app: AppHandle, save: bool) { stop(&app, save); }
 /// Auto Scroll: Still turns the mouse wheel over the area between grabs, as the Mac app does.
 #[tauri::command]
 pub async fn scroll_auto(app: AppHandle, on: bool) {
-    if let Some(control) = st(&app).session.lock().unwrap().scroll.as_ref() { control.set_auto(on); }
+    if let Some(control) = st(&app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner).scroll.as_ref() { control.set_auto(on); }
 }
 
 /// One turn of the wheel over the page: about two notches, down, or right once the capture has gone sideways.
@@ -396,7 +396,7 @@ pub fn start(app: &AppHandle, grab: &Grab, x: f64, y: f64, w: f64, h: f64) {
     let first = capture::crop(&grab.image, area.x, area.y, area.w, area.h);
 
     let control = Arc::new(Control::default());
-    st(app).session.lock().unwrap().scroll = Some(control.clone());
+    st(app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner).scroll = Some(control.clone());
     hide_floating(app, true);
     let icons = desktop::hide(app);
     let built = crate::builder(app, "scroll", "scroll.html", json!({ "message": SCROLLING })).title("Scrolling Capture").inner_size(CONTROLS.0, CONTROLS.1)
@@ -448,7 +448,7 @@ fn report(app: &AppHandle, stitcher: &Scroller, message: &str, auto: bool) {
 }
 
 fn finish(app: &AppHandle) {
-    st(app).session.lock().unwrap().scroll = None;
+    st(app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner).scroll = None;
     if let Some(window) = app.get_webview_window("scroll") { let _ = window.close(); }
     hide_floating(app, false);
     build_tray_menu(app);

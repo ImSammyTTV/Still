@@ -9,7 +9,7 @@ use tauri::AppHandle;
 pub fn remember(app: &AppHandle, payload: &Value, grab: &Grab) {
     let (width, height) = grab.image.dimensions();
     let area = json!({ "displayId": grab.id, "x": grab.x, "y": grab.y, "width": width, "height": height, "px": payload["px"] });
-    st(app).settings.lock().unwrap().update(&json!({ "previousArea": area }));
+    st(app).settings.lock().unwrap_or_else(std::sync::PoisonError::into_inner).update(&json!({ "previousArea": area }));
 }
 
 /// The display the area was on. Windows renumbers displays when they change, so a display in the same
@@ -25,7 +25,7 @@ pub fn capture_again(app: &AppHandle) {
     let area = setting(app, "previousArea");
     if !area.is_object() { start_selection(app, "screenshot", 0, false); return; }
     {
-        let mut s = st(app).session.lock().unwrap();
+        let mut s = st(app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if occupied(&s) { drop(s); notify(app, "Still", "Finish the current capture or recording first."); return; }
         s.busy = true;
     }
@@ -34,7 +34,7 @@ pub fn capture_again(app: &AppHandle) {
     std::thread::sleep(Duration::from_millis(120));
     let result = capture::grab_all();
     drop(icons);
-    st(app).session.lock().unwrap().busy = false;
+    st(app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner).busy = false;
     hide_floating(app, false);
     let grabs = match result { Ok(g) => g, Err(e) => { notify(app, "Capture failed", &e); return; } };
     let Some(grab) = find(&area, &grabs) else { start_selection(app, "screenshot", 0, false); return };

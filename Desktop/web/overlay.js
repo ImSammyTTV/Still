@@ -102,7 +102,7 @@ function init(data) {
   const tell = () => { if (!told) { told = true; still.send('overlay:drawn'); } };
   // The pixels are read back once, just after the window is up, so the first move of the pointer doesn't wait for it.
   const shown = () => { requestAnimationFrame(() => requestAnimationFrame(tell)); setTimeout(tell, 120); };
-  loadPicture(data).then(() => { resize(); setWindowMode(data.windowMode); updateBar(); draw(); shown(); }, shown);
+  loadPicture(data).then(() => { resize(); setWindowMode(data.windowMode); updateBar(); draw(); shown(); }, () => { /* The frozen screen couldn't be loaded: a black overlay with nothing to select would only trap the pointer, so the capture is let go of. */ cancel(); });
   refreshIcons();
   window.focus();
 }

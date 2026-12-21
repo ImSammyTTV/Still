@@ -115,7 +115,7 @@ fn clear_private_temp() {
     if let Ok(entries) = std::fs::read_dir(private_temp()) { for e in entries.flatten() { let _ = std::fs::remove_file(e.path()); } }
 }
 
-fn setting(app: &AppHandle, path: &str) -> Value { st(app).settings.lock().unwrap().get(path).clone() }
+fn setting(app: &AppHandle, path: &str) -> Value { st(app).settings.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(path).clone() }
 // Every notice also goes in the problem log (see diag), so a report shows what the user was told and when.
 fn notify(app: &AppHandle, title: &str, body: &str) { diag::notice(title, body); let _ = app.notification().builder().title(title).body(body).show(); }
 fn broadcast(app: &AppHandle, event: &str, payload: Value) {
@@ -167,14 +167,14 @@ fn take_focus(win: &WebviewWindow) {
 /// The shortcut lives only as long as the selection: end_selection removes it.
 fn watch_escape(app: &AppHandle) {
     WATCHING_ESCAPE.store(true, std::sync::atomic::Ordering::SeqCst);
-    let _ = app.global_shortcut().on_shortcut("Escape", |app, _shortcut, event| {
+    if let Err(e) = app.global_shortcut().on_shortcut("Escape", |app, _shortcut, event| {
         if event.state != ShortcutState::Pressed { return; }
         let app = app.clone();
         // Off the handler's thread, so removing the shortcut inside end_selection never waits on the handler itself.
         std::thread::spawn(move || {
-            if st(&app).session.lock().unwrap().busy { end_selection(&app); } else { unwatch_escape(&app); }
+            if st(&app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner).busy { end_selection(&app); } else { unwatch_escape(&app); }
         });
-    });
+    }) { diag::log("warning", &format!("Escape couldn’t be watched for this capture (another app may hold it): {e}")); }
 }
 /// Whether Escape is held for an open selection, so shortcuts registered again meanwhile (Settings closing, a
 /// shortcut being recorded) don't take away the way out of the capture.
@@ -204,7 +204,7 @@ fn open_editor(app: &AppHandle, id: Option<&str>, recognize: bool) { open_editor
 /// `sheet` "size" opens it with Save for Size up (from the Floating Preview or History, without opening it first).
 fn open_editor_with(app: &AppHandle, id: Option<&str>, recognize: bool, sheet: &str) {
     let label = format!("editor-{}", id.unwrap_or("demo"));
-    let title = id.and_then(|i| st(app).library.lock().unwrap().get(i)).map(|i| i.title).unwrap_or_else(|| "Still — Annotate".into());
+    let title = id.and_then(|i| st(app).library.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(i)).map(|i| i.title).unwrap_or_else(|| "Still — Annotate".into());
     close_preview(app, id.unwrap_or(""));
     // Fit the editor inside the work area of the screen the pointer is on, and open it there.
     let monitor = pointer_monitor(app);
@@ -236,7 +236,7 @@ fn place_on(builder: WebviewWindowBuilder<'_, tauri::Wry, AppHandle>, monitor: O
 /// Recordings open here rather than in the image editor.
 fn open_video(app: &AppHandle, id: &str) {
     let label = format!("video-{id}");
-    let title = st(app).library.lock().unwrap().get(id).map(|i| i.title).unwrap_or_else(|| "Still — Video Editor".into());
+    let title = st(app).library.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(id).map(|i| i.title).unwrap_or_else(|| "Still — Video Editor".into());
     close_preview(app, id);
     let monitor = pointer_monitor(app);
     let (w, h) = monitor.as_ref().map(|m| { let a = m.work_area(); let s = m.scale_factor(); ((a.size.width as f64 / s - 40.0).min(960.0), (a.size.height as f64 / s - 40.0).min(700.0)) }).unwrap_or((960.0, 700.0));
@@ -263,7 +263,7 @@ fn layout_previews(app: &AppHandle) {
     let (pw, ph) = ((w * scale) as i32, (h * scale) as i32);
     let left = setting(app, "quickAccess.side").as_str() != Some("right");
     let mut y = area.position.y + area.size.height as i32 - ph - (16.0 * scale) as i32;
-    let previews = st(app).session.lock().unwrap().previews.clone();
+    let previews = st(app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner).previews.clone();
     for (label, _) in previews {
         if let Some(win) = app.get_webview_window(&label) {
             let x = if left { area.position.x + (16.0 * scale) as i32 } else { area.position.x + area.size.width as i32 - pw - (16.0 * scale) as i32 };
@@ -283,7 +283,7 @@ fn show_preview(app: &AppHandle, item: &Item, sound: bool) {
         .always_on_top(true).skip_taskbar(true).focusable(false).focused(false).visible_on_all_workspaces(true).build();
     let Ok(win) = built else { return };
     {
-        let mut s = st(app).session.lock().unwrap();
+        let mut s = st(app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         s.previews.insert(0, (label.clone(), item.id.clone()));
         while s.previews.len() > 5 { if let Some((old, _)) = s.previews.pop() { if let Some(w) = app.get_webview_window(&old) { let _ = w.close(); } } }
     }
@@ -291,13 +291,13 @@ fn show_preview(app: &AppHandle, item: &Item, sound: bool) {
     let _ = win.show();
     let handle = app.clone();
     win.on_window_event(move |e| if let tauri::WindowEvent::Destroyed = e {
-        handle.state::<State>().session.lock().unwrap().previews.retain(|(l, _)| l != &label);
+        handle.state::<State>().session.lock().unwrap_or_else(std::sync::PoisonError::into_inner).previews.retain(|(l, _)| l != &label);
         layout_previews(&handle);
     });
 }
 
 fn close_preview(app: &AppHandle, id: &str) {
-    let labels: Vec<String> = st(app).session.lock().unwrap().previews.iter().filter(|(_, i)| i == id).map(|(l, _)| l.clone()).collect();
+    let labels: Vec<String> = st(app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner).previews.iter().filter(|(_, i)| i == id).map(|(l, _)| l.clone()).collect();
     for l in labels { if let Some(w) = app.get_webview_window(&l) { let _ = w.close(); } }
 }
 /// Closes every window showing these captures (Floating Previews, the editor, the video editor): they've been removed.
@@ -341,9 +341,9 @@ fn warm_overlays(app: &AppHandle) {
     std::thread::spawn(move || {
         // Let the windows of the capture that just ended go first, and stay out of the way of saving it.
         std::thread::sleep(Duration::from_millis(500));
-        let waiting = { let s = st(&app).session.lock().unwrap(); app.webview_windows().keys().filter(|l| l.starts_with("overlay-warm-") && !s.overlays.contains(l)).count() };
+        let waiting = { let s = st(&app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner); app.webview_windows().keys().filter(|l| l.starts_with("overlay-warm-") && !s.overlays.contains(l)).count() };
         for m in app.available_monitors().unwrap_or_default().iter().skip(waiting) {
-            if st(&app).session.lock().unwrap().busy { break; }
+            if st(&app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner).busy { break; }
             let label = format!("overlay-warm-{}", uuid::Uuid::new_v4().simple());
             match overlay_window(&app, &label, json!({})).build() {
                 Ok(win) => { let _ = win.set_position(*m.position()); let _ = win.set_size(*m.size()); }
@@ -359,10 +359,10 @@ fn warm_overlays(app: &AppHandle) {
 fn warm_overlay(app: &AppHandle, g: &Grab, init: &Value) -> Option<(String, WebviewWindow)> {
     // A page that has gone meanwhile is passed over, so a good one waiting under it is still used.
     let label = loop {
-        let label = st(app).session.lock().unwrap().warm.pop()?;
+        let label = st(app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner).warm.pop()?;
         if app.get_webview_window(&label).is_some() { break label; }
     };
-    st(app).session.lock().unwrap().handing = Some(label.clone());
+    st(app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner).handing = Some(label.clone());
     let win = app.get_webview_window(&label);
     if let Some(win) = &win {
         place_overlay(win, g);
@@ -370,7 +370,7 @@ fn warm_overlay(app: &AppHandle, g: &Grab, init: &Value) -> Option<(String, Webv
         init["warm"] = json!(true);
         let _ = app.emit_to(label.as_str(), "overlay:init", init);
         for _ in 0..150 {
-            if st(app).session.lock().unwrap().handing.is_none() { return Some((label, win.clone())); }
+            if st(app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner).handing.is_none() { return Some((label, win.clone())); }
             std::thread::sleep(Duration::from_millis(2));
         }
         // On the main thread, and finished before going on: a webview destroyed from here while another is being built can leave both stuck.
@@ -378,13 +378,13 @@ fn warm_overlay(app: &AppHandle, g: &Grab, init: &Value) -> Option<(String, Webv
         let _ = app.run_on_main_thread(move || { let _ = doomed.destroy(); });
         for _ in 0..50 { if app.get_webview_window(&label).is_none() { break; } std::thread::sleep(Duration::from_millis(2)); }
     }
-    st(app).session.lock().unwrap().handing = None;
+    st(app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner).handing = None;
     None
 }
 
 fn start_selection(app: &AppHandle, purpose: &str, delay: u64, window_mode: bool) {
     let (from_shortcut, generation) = {
-        let mut s = st(app).session.lock().unwrap();
+        let mut s = st(app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if occupied(&s) { drop(s); notify(app, "Still", "Finish the current capture or recording first."); return; }
         s.busy = true; s.purpose = purpose.to_string(); s.generation += 1; s.timer = 0;
         (s.from_shortcut, s.generation)
@@ -398,9 +398,28 @@ fn start_selection(app: &AppHandle, purpose: &str, delay: u64, window_mode: bool
         let _icons = desktop::hide(&app);
         // Floating windows take a moment to leave the screen, and so does a tray menu or the desktop icons. A shortcut with nothing to clear has nothing to wait for.
         if floating || !from_shortcut || _icons.is_some() { std::thread::sleep(Duration::from_millis(80)); }
-        let grabs = match capture::grab_all() { Ok(g) => g, Err(e) => { end_selection(&app); notify(&app, "Capture failed", &e); return; } };
-        // Escape works from the moment the first overlay can appear, not only once they all have.
+        // Escape works from before the screen is read, so a grab that stalls can still be cancelled.
         watch_escape(&app);
+        // A grab or overlay that never finishes must not leave the capture marked busy for good (every later shortcut
+        // would answer "Finish the current capture first"). Past the limit, with no overlay on screen, it is let go of.
+        { let app = app.clone(); std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(10));
+            let stuck = { let s = st(&app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner); s.generation == generation && s.busy && s.overlays.is_empty() };
+            if stuck {
+                diag::log("error", "A capture didn’t open its overlay within 10 seconds and was cancelled.");
+                end_selection(&app);
+                notify(&app, "Capture failed", "Still couldn’t read the screen in time. Try again.");
+            }
+        }); }
+        let grabs = match capture::grab_all() {
+            Ok(g) => g,
+            Err(e) => {
+                // Only this capture's: one cancelled and replaced meanwhile must not be ended by its late failure.
+                let mine = { let s = st(&app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner); s.generation == generation && s.busy };
+                if mine { end_selection(&app); notify(&app, "Capture failed", &e); }
+                return;
+            }
+        };
         let factor = grabs.first().map(|g| g.factor).unwrap_or(1.0);
         let found = app.cursor_position().ok();
         let cursor = found.unwrap_or(PhysicalPosition::new(0.0, 0.0));
@@ -456,7 +475,7 @@ fn start_selection(app: &AppHandle, purpose: &str, delay: u64, window_mode: bool
                 // Shown by overlay_drawn once its page has the picture on it. Once this capture has been cancelled
                 // (and perhaps a new one started) its windows are only closed below, never handed to the new one.
                 let current = {
-                    let mut s = st(&app).session.lock().unwrap();
+                    let mut s = st(&app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                     let current = s.generation == generation && s.busy;
                     if current {
                         s.unshown.push(label.clone());
@@ -469,7 +488,7 @@ fn start_selection(app: &AppHandle, purpose: &str, delay: u64, window_mode: bool
             }
         }
         let cancelled = {
-            let mut s = st(&app).session.lock().unwrap();
+            let mut s = st(&app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             let cancelled = s.generation != generation || !s.busy;
             if !cancelled { s.grabs = grabs; s.overlays = labels.clone(); }
             cancelled
@@ -489,14 +508,14 @@ fn start_selection(app: &AppHandle, purpose: &str, delay: u64, window_mode: bool
         }
         // A page that never says it has drawn (a picture that fails to load) is shown anyway, so the capture isn't stuck invisible.
         std::thread::sleep(Duration::from_millis(800));
-        let late: Vec<String> = { let mut s = st(&app).session.lock().unwrap(); if s.generation != generation { vec![] } else { std::mem::take(&mut s.unshown) } };
+        let late: Vec<String> = { let mut s = st(&app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner); if s.generation != generation { vec![] } else { std::mem::take(&mut s.unshown) } };
         for label in late { show_overlay(&app, &label); }
     });
 }
 /// Puts an overlay on screen, with the keyboard if the pointer is on its display.
 fn show_overlay(app: &AppHandle, label: &str) {
     let Some(win) = app.get_webview_window(label) else { return };
-    let focus = st(app).session.lock().unwrap().focus_overlay.as_deref() == Some(label);
+    let focus = st(app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner).focus_overlay.as_deref() == Some(label);
     let _ = win.show();
     if focus {
         take_focus(&win);
@@ -509,7 +528,7 @@ fn show_overlay(app: &AppHandle, label: &str) {
 #[tauri::command]
 async fn overlay_drawn(app: AppHandle, window: tauri::Window) {
     let label = window.label().to_string();
-    let waiting = { let mut s = st(&app).session.lock().unwrap(); let found = s.unshown.iter().position(|l| *l == label); found.map(|i| s.unshown.remove(i)).is_some() };
+    let waiting = { let mut s = st(&app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner); let found = s.unshown.iter().position(|l| *l == label); found.map(|i| s.unshown.remove(i)).is_some() };
     if waiting { show_overlay(&app, &label); }
 }
 
@@ -550,7 +569,7 @@ async fn countdown_cancel() { COUNTDOWN_CANCELLED.store(true, std::sync::atomic:
 
 fn end_selection(app: &AppHandle) {
     unwatch_escape(app);
-    let labels = { let mut s = st(app).session.lock().unwrap(); s.busy = false; s.generation += 1; s.grabs.clear(); s.unshown.clear(); s.focus_overlay = None; std::mem::take(&mut s.overlays) };
+    let labels = { let mut s = st(app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner); s.busy = false; s.generation += 1; s.grabs.clear(); s.unshown.clear(); s.focus_overlay = None; std::mem::take(&mut s.overlays) };
     // The overlay's frozen pictures of every screen aren't needed once the selection is over.
     // Only the files that are there: trying every possible name was 256 file calls each time.
     let prefix = format!("still-overlay-{}-", std::process::id());
@@ -568,7 +587,7 @@ fn finish_selection(app: &AppHandle, payload: Value) {
     let px = &payload["px"];
     let (x, y, w, h) = (px["x"].as_f64().unwrap_or(0.0), px["y"].as_f64().unwrap_or(0.0), px["w"].as_f64().unwrap_or(0.0), px["h"].as_f64().unwrap_or(0.0));
     let (grab, delay) = {
-        let mut s = st(app).session.lock().unwrap();
+        let mut s = st(app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let grabs = std::mem::take(&mut s.grabs);
         (grabs.into_iter().find(|g| g.id == display), s.timer)
     };
@@ -579,9 +598,9 @@ fn finish_selection(app: &AppHandle, payload: Value) {
         // Timer: the area was chosen first. After the countdown it's taken from the live screen, so whatever was
         // opened meanwhile (a menu, a hover) is in the picture.
         if setting(app, "rememberSelection").as_bool().unwrap_or(false) && payload["windowId"].is_null() {
-            st(app).settings.lock().unwrap().update(&json!({ "lastSelection": { "displayId": display, "rect": payload["rect"] } }));
+            st(app).settings.lock().unwrap_or_else(std::sync::PoisonError::into_inner).update(&json!({ "lastSelection": { "displayId": display, "rect": payload["rect"] } }));
         }
-        { st(app).session.lock().unwrap().busy = true; }
+        { st(app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner).busy = true; }
         let go = countdown(app, delay);
         let fresh = if go {
             let floating = hide_floating(app, true);
@@ -591,7 +610,7 @@ fn finish_selection(app: &AppHandle, payload: Value) {
             drop(icons); hide_floating(app, false);
             result.ok().and_then(|grabs| grabs.into_iter().find(|g| g.id == display))
         } else { None };
-        { st(app).session.lock().unwrap().busy = false; }
+        { st(app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner).busy = false; }
         if !go { return; }
         let Some(fresh) = fresh else { notify(app, "Capture failed", "The screen couldn’t be captured after the countdown."); return; };
         previous::remember(app, &payload, &fresh);
@@ -599,7 +618,7 @@ fn finish_selection(app: &AppHandle, payload: Value) {
         return;
     }
     if setting(app, "rememberSelection").as_bool().unwrap_or(false) && payload["windowId"].is_null() {
-        st(app).settings.lock().unwrap().update(&json!({ "lastSelection": { "displayId": display, "rect": payload["rect"] } }));
+        st(app).settings.lock().unwrap_or_else(std::sync::PoisonError::into_inner).update(&json!({ "lastSelection": { "displayId": display, "rect": payload["rect"] } }));
     }
     previous::remember(app, &payload, &grab);
     if purpose == "record" { start_recording(app, &grab, x, y, w, h, !payload["windowId"].is_null()); return; }
@@ -610,7 +629,7 @@ fn finish_selection(app: &AppHandle, payload: Value) {
 
 fn capture_fullscreen(app: &AppHandle) {
     {
-        let mut s = st(app).session.lock().unwrap();
+        let mut s = st(app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if occupied(&s) { return; }
         s.busy = true;
     }
@@ -619,7 +638,7 @@ fn capture_fullscreen(app: &AppHandle) {
     std::thread::sleep(Duration::from_millis(120));
     let result = capture::grab_all();
     drop(icons);
-    { st(app).session.lock().unwrap().busy = false; }
+    { st(app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner).busy = false; }
     hide_floating(app, false);
     match result {
         Ok(grabs) => {
@@ -666,7 +685,7 @@ fn complete_image(app: &AppHandle, image: RgbaImage, text: bool) {
     });
     if let Err(e) = copied { notify(app, "Couldn’t copy the screenshot", &e); }
     let item = {
-        let mut lib = st(app).library.lock().unwrap();
+        let mut lib = st(app).library.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         match lib.add(&bytes, "screenshot", ext, None, w, h) {
             Ok(item) => { if let Some((small, kind)) = thumb { lib.store_thumb(&item, &small, kind); } item }
             Err(e) => { drop(lib); notify(app, "Couldn’t save the screenshot", &e); return; }
@@ -688,9 +707,9 @@ fn recognize_file(app: &AppHandle, image: &RgbaImage) {
     let (found, scan) = std::sync::mpsc::channel();
     let picture = image.clone();
     std::thread::spawn(move || { let _ = found.send(qr::read(&picture)); });
-    st(app).session.lock().unwrap().qr.insert(label.clone(), scan);
+    st(app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner).qr.insert(label.clone(), scan);
     if let Err(e) = builder(app, &label, "ocr.html", json!({ "file": file })).title("Still OCR").inner_size(200.0, 100.0).skip_taskbar(true).build() {
-        st(app).session.lock().unwrap().qr.remove(&label);
+        st(app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner).qr.remove(&label);
         let _ = std::fs::remove_file(&file);
         notify(app, "Text recognition couldn’t start", &e.to_string());
     }
@@ -699,7 +718,7 @@ fn recognize_file(app: &AppHandle, image: &RgbaImage) {
 fn ocr_file(label: &str) -> PathBuf { private_temp().join(format!("still-{label}.png")) }
 
 fn export_folder(app: &AppHandle) -> PathBuf {
-    let custom = st(app).settings.lock().unwrap().str("exportFolder");
+    let custom = st(app).settings.lock().unwrap_or_else(std::sync::PoisonError::into_inner).str("exportFolder");
     // A folder chosen in Settings is used as it is and never made again: when it's gone, it's most likely on a drive
     // that isn't connected, and making it again would quietly put saves on this computer instead (export_item says so).
     if !custom.is_empty() { return PathBuf::from(custom); }
@@ -716,7 +735,7 @@ fn unique_path(folder: &Path, name: &str, ext: &str) -> PathBuf {
     file
 }
 fn export_item(app: &AppHandle, id: &str, target: Option<PathBuf>) -> Result<PathBuf, String> {
-    let lib = st(app).library.lock().unwrap();
+    let lib = st(app).library.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let item = lib.get(id).ok_or("That capture no longer exists.")?;
     let src = lib.file(&item);
     let ext = src.extension().and_then(|e| e.to_str()).unwrap_or("png").to_string();
@@ -765,7 +784,7 @@ fn start_recording(app: &AppHandle, grab: &Grab, x: f64, y: f64, w: f64, h: f64,
         }
     }
     {
-        let mut s = st(app).session.lock().unwrap();
+        let mut s = st(app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         s.recording = Some(params.clone());
         s.recorded = Some(Recorded { area: marks::Area { x: grab.x as f64 + x, y: grab.y as f64 + y, w, h }, display: marks::Area { x: grab.x as f64, y: grab.y as f64, w: iw as f64, h: ih as f64 }, scale });
     }
@@ -778,7 +797,7 @@ fn start_recording(app: &AppHandle, grab: &Grab, x: f64, y: f64, w: f64, h: f64,
     if let Ok(hud) = built {
         media_on(&hud);
         let icons = desktop::hide(app);
-        st(app).session.lock().unwrap().icons = icons;
+        st(app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner).icons = icons;
         let _ = hud.set_position(PhysicalPosition::new(hud_spot.0, hud_spot.1));
         let _ = hud.show(); let _ = hud.set_focus();
     }
@@ -794,26 +813,26 @@ fn window_gone(app: &AppHandle, label: &str) {
         "hud" => {
             end_recording_extras(app);
             // The controls went away mid-recording (Alt+F4, a crashed page): keep what was recorded up to then.
-            if st(app).session.lock().unwrap().recorder.is_some() { let a = app.clone(); std::thread::spawn(move || { let _ = finish_native(&a); }); }
-            else if st(app).session.lock().unwrap().recording.is_some() { let a = app.clone(); std::thread::spawn(move || { salvage_recording(&a); }); }
+            if st(app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner).recorder.is_some() { let a = app.clone(); std::thread::spawn(move || { let _ = finish_native(&a); }); }
+            else if st(app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner).recording.is_some() { let a = app.clone(); std::thread::spawn(move || { salvage_recording(&a); }); }
         }
         // Never keep watching the keyboard with nothing on screen to show for it.
-        "marks" => { let listener = { let mut s = st(app).session.lock().unwrap(); s.marks = None; s.listener.take() }; drop(listener); }
-        _ if label.starts_with("video-") => { st(app).session.lock().unwrap().export_targets.remove(label); let _ = std::fs::remove_file(export_part_path(label)); }
+        "marks" => { let listener = { let mut s = st(app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner); s.marks = None; s.listener.take() }; drop(listener); }
+        _ if label.starts_with("video-") => { st(app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner).export_targets.remove(label); let _ = std::fs::remove_file(export_part_path(label)); }
         // A Capture Text page that closed without reporting back leaves nothing behind.
-        _ if label.starts_with("ocr-") => { st(app).session.lock().unwrap().qr.remove(label); let _ = std::fs::remove_file(ocr_file(label)); }
+        _ if label.starts_with("ocr-") => { st(app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner).qr.remove(label); let _ = std::fs::remove_file(ocr_file(label)); }
         "scroll" => scroll::stop(app, false),
         // A page that was only waiting, or that never answered, isn't part of the selection on screen.
-        _ if label.starts_with("overlay-warm-") && !st(app).session.lock().unwrap().overlays.iter().any(|l| l == label) => {}
+        _ if label.starts_with("overlay-warm-") && !st(app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner).overlays.iter().any(|l| l == label) => {}
         _ if label.starts_with("overlay-") => {
             // Only a window of the selection on screen ends it: one left over from a cancelled capture, closing while
             // the next is being built, must not cancel that one.
             let (mine, still_open) = {
-                let s = st(app).session.lock().unwrap();
+                let s = st(app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 let mine = s.overlays.iter().any(|l| l == label) || label.starts_with(&format!("overlay-{}-", s.generation));
                 (mine, s.overlays.iter().any(|l| l != label && app.get_webview_window(l).is_some()))
             };
-            if mine && !still_open && st(app).session.lock().unwrap().busy { end_selection(app); }
+            if mine && !still_open && st(app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner).busy { end_selection(app); }
         }
         _ => {}
     }
@@ -844,7 +863,7 @@ async fn recorder_add_media() { open_url("ms-settings:optionalfeatures"); }
 
 fn stop_recording_state(app: &AppHandle) {
     end_recording_extras(app);
-    let (recorder, trail) = { let mut s = st(app).session.lock().unwrap(); s.recording = None; s.icons = None; s.cursor_separate = false; (s.recorder.take(), s.trail.take()) };
+    let (recorder, trail) = { let mut s = st(app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner); s.recording = None; s.icons = None; s.cursor_separate = false; (s.recorder.take(), s.trail.take()) };
     drop(trail);
     if let Some(recorder) = recorder { recorder.cancel(); } // Only reached by a recording that ended without being saved.
     if let Some(h) = app.get_webview_window("hud") { let _ = h.close(); }
@@ -913,13 +932,13 @@ fn open_marks(app: &AppHandle, place: Recorded) {
     let _ = win.set_size(PhysicalSize::new(w as u32, h as u32));
     let _ = win.show();
     let _ = win.set_ignore_cursor_events(true); // GTK needs the window on screen for this.
-    st(app).session.lock().unwrap().marks = Some(options);
+    st(app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner).marks = Some(options);
 }
 
 /// Only runs while the recording does: the page starts it after the countdown and stops it on pause and stop.
 fn start_listening(app: &AppHandle) {
     let options = {
-        let s = st(app).session.lock().unwrap();
+        let s = st(app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if s.recording.is_none() || s.listener.is_some() { return; }
         let Some(options) = s.marks else { return };
         options
@@ -933,9 +952,9 @@ fn start_listening(app: &AppHandle) {
     });
     match started {
         // If the recording ended while this started, dropping the listener here stops it.
-        Ok(listener) => { let mut s = st(app).session.lock().unwrap(); if s.marks.is_some() { s.listener = Some(listener); } }
+        Ok(listener) => { let mut s = st(app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner); if s.marks.is_some() { s.listener = Some(listener); } }
         Err(e) => {
-            st(app).session.lock().unwrap().marks = None;
+            st(app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner).marks = None;
             if let Some(w) = app.get_webview_window("marks") { let _ = w.destroy(); }
             notify(app, "Clicks and keys are off", &format!("Still couldn’t watch for them ({e}). The recording continues without them."));
         }
@@ -944,7 +963,7 @@ fn start_listening(app: &AppHandle) {
 
 /// The one way out for all of it, whichever way the recording ended. Dropping the listener stops it.
 fn end_recording_extras(app: &AppHandle) {
-    let listener = { let mut s = st(app).session.lock().unwrap(); s.recorded = None; s.marks = None; s.listener.take() };
+    let listener = { let mut s = st(app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner); s.recorded = None; s.marks = None; s.listener.take() };
     drop(listener);
     for label in ["marks", "camera"] { if let Some(w) = app.get_webview_window(label) { let _ = w.destroy(); } }
 }
@@ -969,12 +988,12 @@ fn run_action(app: &AppHandle, action: &str) {
         }
         "text" => start_selection(app, "text", 0, false),
         "record" => {
-            if st(app).session.lock().unwrap().recording.is_some() { request_stop(app); }
+            if st(app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner).recording.is_some() { request_stop(app); }
             else { start_selection(app, "record", 0, false) }
         }
         "history" => open_history(app),
         "clipboard" => clipboard::open_picker(app),
-        "restore" => { let item = st(app).library.lock().unwrap().items.iter().find(|i| i.kind != "recording").cloned(); if let Some(i) = item { show_preview(app, &i, false); } }
+        "restore" => { let item = st(app).library.lock().unwrap_or_else(std::sync::PoisonError::into_inner).items.iter().find(|i| i.kind != "recording").cloned(); if let Some(i) = item { show_preview(app, &i, false); } }
         _ => {}
     }
 }
@@ -989,16 +1008,16 @@ fn register_shortcuts(app: &AppHandle) {
         let action = action.to_string();
         let ok = gs.on_shortcut(accel, move |app, _shortcut, event| {
             if event.state == ShortcutState::Pressed {
-                st(app).session.lock().unwrap().from_shortcut = true;
+                st(app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner).from_shortcut = true;
                 run_action(app, &action);
-                st(app).session.lock().unwrap().from_shortcut = false;
+                st(app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner).from_shortcut = false;
             }
         });
         if ok.is_err() { failed.push(action_key(accel, &shortcuts)); }
     }
     // Clearing every shortcut above also took Escape from a capture that is open right now.
     if WATCHING_ESCAPE.load(std::sync::atomic::Ordering::SeqCst) { watch_escape(app); }
-    st(app).session.lock().unwrap().failed_shortcuts = failed.clone();
+    st(app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner).failed_shortcuts = failed.clone();
     broadcast(app, "shortcuts:status", json!(failed));
 }
 fn action_key(accel: &str, shortcuts: &Value) -> String {
@@ -1008,13 +1027,13 @@ fn action_key(accel: &str, shortcuts: &Value) -> String {
 fn build_tray_menu(app: &AppHandle) {
     let Some(tray) = app.tray_by_id("still") else { return };
     if let Ok(menu) = tray_menu(app) { let _ = tray.set_menu(Some(menu)); }
-    if st(app).session.lock().unwrap().recording.is_none() { let _ = tray.set_tooltip(Some("Still")); let _ = tray.set_title(None::<&str>); }
+    if st(app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner).recording.is_none() { let _ = tray.set_tooltip(Some("Still")); let _ = tray.set_title(None::<&str>); }
 }
 
 /// The running time, wherever the platform can show it: the tooltip on Windows, the title next to the icon on
 /// Linux (where the panel supports it) and the Stop item on both.
 fn show_recording_time(app: &AppHandle, seconds: u64, paused: bool) {
-    let stop = { let s = st(app).session.lock().unwrap(); if s.recording.is_none() { return; } s.stop_item.clone() };
+    let stop = { let s = st(app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner); if s.recording.is_none() { return; } s.stop_item.clone() };
     let (menu, tooltip) = video::tray_status(seconds, paused);
     if let Some(tray) = app.tray_by_id("still") { let _ = tray.set_tooltip(Some(tooltip)); let _ = tray.set_title(Some(format!(" {}", video::clock(seconds)))); }
     if let Some(stop) = stop { let _ = stop.set_text(menu); }
@@ -1069,9 +1088,9 @@ fn tray_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         if let Some(a) = shortcut { b = b.accelerator(a); }
         b.build(app)
     };
-    let recording = st(app).session.lock().unwrap().recording.is_some();
+    let recording = st(app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner).recording.is_some();
     let scrolling = scroll::active(app);
-    let update = st(app).session.lock().unwrap().update.clone();
+    let update = st(app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner).update.clone();
     let mut timers = SubmenuBuilder::new(app, "Timed Capture");
     if let Some(icon) = menu_icon("timer") { timers = timers.submenu_icon(icon); }
     let timers = timers
@@ -1084,7 +1103,7 @@ fn tray_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         _ => item("update-check", "Check for Updates…", "update", None, true)?,
     };
     let stop = if recording { Some(item("record", "Stop Recording", "stop", accel("record"), true)?) } else { None };
-    st(app).session.lock().unwrap().stop_item = stop.clone();
+    st(app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner).stop_item = stop.clone();
     let mut menu = MenuBuilder::new(app);
     if let Some(stop) = &stop { menu = menu.item(stop).separator(); }
     menu = menu
@@ -1157,7 +1176,7 @@ fn open_image_file(app: &AppHandle, path: &Path, using: ImageUse) {
         ImageUse::Edit => {
             let (w, h) = image.dimensions();
             let title = path.file_stem().map(|s| s.to_string_lossy().to_string());
-            let item = match st(app).library.lock().unwrap().add(&capture::png(&image), "screenshot", "png", title, w, h) {
+            let item = match st(app).library.lock().unwrap_or_else(std::sync::PoisonError::into_inner).add(&capture::png(&image), "screenshot", "png", title, w, h) {
                 Ok(item) => item, Err(e) => { notify(app, "Couldn’t add the image", &e); return; }
             };
             open_editor(app, Some(&item.id), false);
@@ -1175,7 +1194,7 @@ fn apply_login_item(app: &AppHandle) {
 // ---- Updates ------------------------------------------------------------------------------------
 
 fn set_update(app: &AppHandle, status: Value) {
-    st(app).session.lock().unwrap().update = status.clone();
+    st(app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner).update = status.clone();
     broadcast(app, "update:status", status);
     build_tray_menu(app);
 }
@@ -1185,22 +1204,22 @@ fn check_update(app: &AppHandle, manual: bool) {
     // Never over a check that's running or an update on its way in: that put "Update to …" back in the tray and
     // could start the same download twice.
     {
-        let mut s = st(app).session.lock().unwrap();
+        let mut s = st(app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if matches!(s.update["state"].as_str(), Some("checking" | "downloading" | "installing")) { return; }
         s.update = json!({ "state": "checking" });
     }
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         // Shown only while still checking: an install started in the meantime keeps its "downloading".
-        let status = st(&app).session.lock().unwrap().update.clone();
+        let status = st(&app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner).update.clone();
         if status["state"] == "checking" { set_update(&app, status); }
         let result = match app.updater() { Ok(u) => u.check().await.map_err(|e| e.to_string()), Err(e) => Err(e.to_string()) };
         // An update that started downloading meanwhile keeps its place in the tray and the card.
-        if matches!(st(&app).session.lock().unwrap().update["state"].as_str(), Some("downloading" | "installing")) { return; }
+        if matches!(st(&app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner).update["state"].as_str(), Some("downloading" | "installing")) { return; }
         match result {
             Ok(Some(update)) => {
                 let version = update.version.clone();
-                st(&app).session.lock().unwrap().pending_update = Some(Arc::new(update));
+                st(&app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner).pending_update = Some(Arc::new(update));
                 set_update(&app, json!({ "state": "available", "version": version }));
                 show_update_prompt(&app, &version);
             }
@@ -1234,7 +1253,7 @@ fn show_update_prompt(app: &AppHandle, version: &str) {
 fn install_update(app: &AppHandle) {
     // One download at a time, however the request came.
     let update = {
-        let mut s = st(app).session.lock().unwrap();
+        let mut s = st(app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if matches!(s.update["state"].as_str(), Some("downloading" | "installing")) { return; }
         let Some(update) = s.pending_update.clone() else { return };
         s.update = json!({ "state": "downloading", "version": update.version });
@@ -1252,7 +1271,7 @@ fn install_update(app: &AppHandle) {
                 let percent = done * 100 / total;
                 if percent != last.swap(percent, std::sync::atomic::Ordering::Relaxed) {
                     let status = json!({ "state": "downloading", "version": version, "progress": percent });
-                    progress_app.state::<State>().session.lock().unwrap().update = status.clone();
+                    progress_app.state::<State>().session.lock().unwrap_or_else(std::sync::PoisonError::into_inner).update = status.clone();
                     let _ = progress_app.emit("update:status", status);
                 }
             }
@@ -1281,8 +1300,8 @@ fn install_update(app: &AppHandle) {
 
 #[tauri::command]
 async fn settings_get(app: AppHandle) -> Value {
-    let mut v = st(&app).settings.lock().unwrap().values.clone();
-    let s = st(&app).session.lock().unwrap();
+    let mut v = st(&app).settings.lock().unwrap_or_else(std::sync::PoisonError::into_inner).values.clone();
+    let s = st(&app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     v["platform"] = json!(platform());
     v["version"] = json!(app.package_info().version.to_string());
     v["failedShortcuts"] = json!(s.failed_shortcuts);
@@ -1292,25 +1311,25 @@ async fn settings_get(app: AppHandle) -> Value {
 }
 #[tauri::command]
 async fn settings_set(app: AppHandle, patch: Value) -> Value {
-    let values = st(&app).settings.lock().unwrap().update(&patch);
+    let values = st(&app).settings.lock().unwrap_or_else(std::sync::PoisonError::into_inner).update(&patch);
     after_settings(&app, &patch);
     values
 }
 #[tauri::command]
 async fn settings_reset(app: AppHandle, key: String) -> Value {
-    let values = st(&app).settings.lock().unwrap().reset(&key);
+    let values = st(&app).settings.lock().unwrap_or_else(std::sync::PoisonError::into_inner).reset(&key);
     after_settings(&app, &json!({ key: true }));
     values
 }
 /// Hands Settings → File names to the library, which names new captures.
 fn apply_name_pattern(app: &AppHandle) {
     let pattern = setting(app, "fileName").as_str().filter(|p| !p.trim().is_empty()).unwrap_or(library::DEFAULT_NAME).to_string();
-    st(app).library.lock().unwrap().name_pattern = pattern;
+    st(app).library.lock().unwrap_or_else(std::sync::PoisonError::into_inner).name_pattern = pattern;
 }
 /// Settings → General → Keep history: applied now, and again after every new capture.
 fn apply_history_days(app: &AppHandle) {
     let days = setting(app, "historyDays").as_u64().unwrap_or(0).min(3650) as u32;
-    let removed = { let mut lib = st(app).library.lock().unwrap(); lib.keep_days = days; lib.prune(library::now_ms()) };
+    let removed = { let mut lib = st(app).library.lock().unwrap_or_else(std::sync::PoisonError::into_inner); lib.keep_days = days; lib.prune(library::now_ms()) };
     close_removed(app, &removed);
     if !removed.is_empty() { broadcast(app, "library:changed", Value::Null); }
 }
@@ -1324,7 +1343,7 @@ fn after_settings(app: &AppHandle, patch: &Value) {
     // Turned on: check now rather than at the next check, up to six hours away.
     if patch.get("autoUpdate") == Some(&Value::Bool(true)) { check_update(app, false); }
     build_tray_menu(app);
-    let values = st(app).settings.lock().unwrap().values.clone();
+    let values = st(app).settings.lock().unwrap_or_else(std::sync::PoisonError::into_inner).values.clone();
     broadcast(app, "settings:changed", values);
 }
 #[tauri::command]
@@ -1351,7 +1370,7 @@ async fn overlay_cancel(app: AppHandle) { end_selection(&app); }
 #[tauri::command]
 async fn overlay_fullscreen(app: AppHandle, display_id: u32) { blocking(move || overlay_fullscreen_now(app, display_id)).await }
 fn overlay_fullscreen_now(app: AppHandle, display_id: u32) {
-    let (grab, text) = { let mut s = st(&app).session.lock().unwrap(); (std::mem::take(&mut s.grabs).into_iter().find(|g| g.id == display_id), s.purpose == "text") };
+    let (grab, text) = { let mut s = st(&app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner); (std::mem::take(&mut s.grabs).into_iter().find(|g| g.id == display_id), s.purpose == "text") };
     end_selection(&app);
     if let Some(g) = grab {
         // The whole display is the area Capture Previous Area repeats, as with any other.
@@ -1362,17 +1381,17 @@ fn overlay_fullscreen_now(app: AppHandle, display_id: u32) {
 }
 #[tauri::command]
 async fn overlay_timer(app: AppHandle, delay: u64) {
-    let purpose = st(&app).session.lock().unwrap().purpose.clone();
+    let purpose = st(&app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner).purpose.clone();
     // A screenshot or text: what to capture is chosen first and taken after the countdown (see finish_selection).
     if purpose == "screenshot" || purpose == "text" {
-        st(&app).session.lock().unwrap().timer = delay.min(60);
+        st(&app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner).timer = delay.min(60);
         broadcast(&app, "overlay:timer", json!(delay.min(60)));
         return;
     }
     // A recording or scrolling capture starts again after the countdown, as before. Off still clears a timer set
     // before switching to one, so the bar stops showing it and it doesn't come back with Screenshot.
     if delay == 0 {
-        st(&app).session.lock().unwrap().timer = 0;
+        st(&app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner).timer = 0;
         broadcast(&app, "overlay:timer", json!(0));
         return;
     }
@@ -1381,7 +1400,7 @@ async fn overlay_timer(app: AppHandle, delay: u64) {
 }
 #[tauri::command]
 async fn overlay_purpose(app: AppHandle, purpose: String) {
-    st(&app).session.lock().unwrap().purpose = purpose.clone();
+    st(&app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner).purpose = purpose.clone();
     broadcast(&app, "overlay:purpose", json!(purpose));
 }
 #[tauri::command]
@@ -1392,7 +1411,7 @@ async fn overlay_ready(app: AppHandle, window: tauri::Window) {
     let label = window.label().to_string();
     // An answer that came too late, after its page was given up and closed, doesn't put that page back in line.
     let alive = app.get_webview_window(&label).is_some();
-    let mut s = st(&app).session.lock().unwrap();
+    let mut s = st(&app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if s.handing.as_deref() == Some(label.as_str()) { s.handing = None; } else if alive && !s.warm.contains(&label) { s.warm.push(label); }
 }
 /// A colour picked in the capture overlay: copied as #RRGGBB and kept at the front of the recent colours that the
@@ -1406,12 +1425,12 @@ async fn overlay_color(app: AppHandle, hex: String) -> Result<(), String> {
     let recent: Vec<Value> = setting(&app, "recentColors").as_array().cloned().unwrap_or_default();
     let mut list = vec![json!(hex)];
     list.extend(recent.into_iter().filter(|c| c.as_str().map(|s| !s.eq_ignore_ascii_case(&hex)).unwrap_or(false)).take(9));
-    st(&app).settings.lock().unwrap().update(&json!({ "recentColors": list }));
+    st(&app).settings.lock().unwrap_or_else(std::sync::PoisonError::into_inner).update(&json!({ "recentColors": list }));
     Ok(())
 }
 #[tauri::command]
 async fn overlay_pointer(app: AppHandle, window: tauri::Window) {
-    for l in st(&app).session.lock().unwrap().overlays.iter() { if l != window.label() { let _ = app.emit_to(l.as_str(), "overlay:clear", ()); } }
+    for l in st(&app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner).overlays.iter() { if l != window.label() { let _ = app.emit_to(l.as_str(), "overlay:clear", ()); } }
 }
 
 fn item_json(lib: &Library, item: &Item) -> Value {
@@ -1424,10 +1443,10 @@ fn item_json(lib: &Library, item: &Item) -> Value {
 
 /// Makes one capture's thumbnail and hands it to History if it's open.
 fn make_thumb(app: &AppHandle, item: &Item) {
-    let file = st(app).library.lock().unwrap().file(item);
+    let file = st(app).library.lock().unwrap_or_else(std::sync::PoisonError::into_inner).file(item);
     let Some(image) = std::fs::read(file).ok().and_then(|b| capture::decode(&b)) else { return };
     let (bytes, ext) = capture::thumbnail(&image);
-    let stored = st(app).library.lock().unwrap().store_thumb(item, &bytes, ext);
+    let stored = st(app).library.lock().unwrap_or_else(std::sync::PoisonError::into_inner).store_thumb(item, &bytes, ext);
     if let Some(thumb) = stored { let _ = app.emit_to("history", "library:thumb", json!({ "id": item.id, "thumb": thumb })); }
 }
 /// Fills in thumbnails for captures from before they existed, one at a time and away from any window. History shows
@@ -1438,7 +1457,7 @@ fn backfill_thumbs(app: &AppHandle) {
     if BACKFILLING.swap(true, Relaxed) { return; }
     let app = app.clone();
     std::thread::spawn(move || {
-        let items = st(&app).library.lock().unwrap().missing_thumbs();
+        let items = st(&app).library.lock().unwrap_or_else(std::sync::PoisonError::into_inner).missing_thumbs();
         for item in &items { make_thumb(&app, item); }
         BACKFILLING.store(false, Relaxed);
     });
@@ -1448,26 +1467,26 @@ async fn library_list(app: AppHandle, query: Value) -> Vec<Value> { blocking(mov
 fn library_list_now(app: AppHandle, query: Value) -> Vec<Value> {
     // Checking every capture's thumbnail on disk takes a while with a long history, and the library is also locked
     // from the thread every window shares, so the files are looked at after letting go of it.
-    let (found, paths) = { let lib = st(&app).library.lock().unwrap(); (lib.search(query["query"].as_str().unwrap_or(""), query["kind"].as_str().unwrap_or("all")), lib.paths()) };
+    let (found, paths) = { let lib = st(&app).library.lock().unwrap_or_else(std::sync::PoisonError::into_inner); (lib.search(query["query"].as_str().unwrap_or(""), query["kind"].as_str().unwrap_or("all")), lib.paths()) };
     let list = found.iter().map(|i| item_json(&paths, i)).collect();
     backfill_thumbs(&app);
     list
 }
 #[tauri::command]
 async fn library_get(app: AppHandle, id: String) -> Value {
-    let lib = st(&app).library.lock().unwrap();
+    let lib = st(&app).library.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     match lib.get(&id) { Some(item) => { let mut v = item_json(&lib, &item); v["project"] = lib.project(&id).unwrap_or(Value::Null); v } None => Value::Null }
 }
 #[tauri::command]
 async fn library_rename(app: AppHandle, id: String, title: String) -> Result<(), String> {
-    st(&app).library.lock().unwrap().update(&id, |i| i.title = title).map_err(|e| format!("Couldn’t save History: {e}"))?;
+    st(&app).library.lock().unwrap_or_else(std::sync::PoisonError::into_inner).update(&id, |i| i.title = title).map_err(|e| format!("Couldn’t save History: {e}"))?;
     broadcast(&app, "library:changed", Value::Null);
     Ok(())
 }
 /// Stars a capture in History, or takes the star off.
 #[tauri::command]
 async fn library_star(app: AppHandle, id: String, starred: bool) -> Result<(), String> {
-    st(&app).library.lock().unwrap().update(&id, |i| i.starred = starred).map_err(|e| format!("Couldn’t save History: {e}"))?;
+    st(&app).library.lock().unwrap_or_else(std::sync::PoisonError::into_inner).update(&id, |i| i.starred = starred).map_err(|e| format!("Couldn’t save History: {e}"))?;
     broadcast(&app, "library:changed", Value::Null);
     Ok(())
 }
@@ -1476,7 +1495,7 @@ async fn library_delete(app: AppHandle, id: String) -> Result<(), String> {
     close_preview(&app, &id);
     // The capture goes to the Recycle Bin / Trash under its title, so it can be put back; the rest of its folder
     // (thumbnail, project) goes with it from History.
-    let found = { let lib = st(&app).library.lock().unwrap(); lib.get(&id).map(|i| (lib.file(&i), i.title.clone())) };
+    let found = { let lib = st(&app).library.lock().unwrap_or_else(std::sync::PoisonError::into_inner); lib.get(&id).map(|i| (lib.file(&i), i.title.clone())) };
     if let Some((file, title)) = found {
         if file.exists() {
             let ext = file.extension().and_then(|e| e.to_str()).unwrap_or("png").to_string();
@@ -1486,14 +1505,14 @@ async fn library_delete(app: AppHandle, id: String) -> Result<(), String> {
             if let Err(e) = trash::move_to_trash(&target) { let _ = std::fs::rename(&target, &file); return Err(e); }
         }
     }
-    st(&app).library.lock().unwrap().remove(&id);
+    st(&app).library.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&id);
     broadcast(&app, "library:changed", Value::Null);
     Ok(())
 }
 #[tauri::command]
 async fn library_copy(app: AppHandle, id: String) -> Result<(), String> { blocking(move || library_copy_now(app, id)).await }
 fn library_copy_now(app: AppHandle, id: String) -> Result<(), String> {
-    let (file, kind) = { let lib = st(&app).library.lock().unwrap(); let item = lib.get(&id).ok_or("Missing capture")?; (lib.file(&item), item.kind) };
+    let (file, kind) = { let lib = st(&app).library.lock().unwrap_or_else(std::sync::PoisonError::into_inner); let item = lib.get(&id).ok_or("Missing capture")?; (lib.file(&item), item.kind) };
     if kind == "recording" { return app.clipboard().write_text(file.to_string_lossy().to_string()).map_err(|e| e.to_string()); }
     let image = std::fs::read(&file).ok().and_then(|b| capture::decode(&b)).ok_or("Couldn’t read the capture")?;
     copy_image(&app, &image)
@@ -1504,7 +1523,7 @@ fn library_save_now(app: AppHandle, id: String) -> Result<String, String> { expo
 #[tauri::command]
 async fn library_save_as(app: AppHandle, id: String) -> Result<Option<String>, String> { blocking(move || library_save_as_now(app, id)).await }
 fn library_save_as_now(app: AppHandle, id: String) -> Result<Option<String>, String> {
-    let item = st(&app).library.lock().unwrap().get(&id).ok_or("That capture no longer exists.")?;
+    let item = st(&app).library.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&id).ok_or("That capture no longer exists.")?;
     let ext = Path::new(&item.file_name).extension().map(|e| e.to_string_lossy().to_string()).unwrap_or_else(|| "png".into());
     // Suggests the format Settings asks for; export_item makes the JPEG from History's lossless copy.
     let ext = if ext == "png" && item.kind != "recording" && setting(&app, "imageFormat").as_str() == Some("jpg") { "jpg".to_string() } else { ext };
@@ -1513,7 +1532,7 @@ fn library_save_as_now(app: AppHandle, id: String) -> Result<Option<String>, Str
 }
 #[tauri::command]
 async fn library_reveal(app: AppHandle, id: String) {
-    let file = { let lib = st(&app).library.lock().unwrap(); lib.get(&id).map(|i| lib.file(&i)) };
+    let file = { let lib = st(&app).library.lock().unwrap_or_else(std::sync::PoisonError::into_inner); lib.get(&id).map(|i| lib.file(&i)) };
     if let Some(f) = file { reveal(&f); }
 }
 /// Fingerprints already worked out, by capture id and when it last changed, so a second Find Similar is instant.
@@ -1522,7 +1541,7 @@ static FINGERPRINTS: std::sync::OnceLock<Mutex<HashMap<String, (i64, u64)>>> = s
 #[tauri::command]
 async fn library_similar(app: AppHandle, id: String) -> Result<Vec<Value>, String> {
     let (items, files) = {
-        let lib = st(&app).library.lock().unwrap();
+        let lib = st(&app).library.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let items: Vec<Item> = lib.search("", "screenshot");
         let files: Vec<PathBuf> = items.iter().map(|i| lib.thumb(i).unwrap_or_else(|| lib.file(i))).collect();
         (items, files)
@@ -1533,11 +1552,11 @@ async fn library_similar(app: AppHandle, id: String) -> Result<Vec<Value>, Strin
         let mut prints = Vec::new();
         for (item, file) in items.iter().zip(files) {
             let stamp = item.modified.unwrap_or(item.created);
-            let known = cache.lock().unwrap().get(&item.id).filter(|(s, _)| *s == stamp).map(|(_, f)| *f);
+            let known = cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&item.id).filter(|(s, _)| *s == stamp).map(|(_, f)| *f);
             let print = match known {
                 Some(f) => Some(f),
                 None => std::fs::read(&file).ok().and_then(|b| capture::decode(&b)).map(|image| {
-                    let f = similar::fingerprint(&image); cache.lock().unwrap().insert(item.id.clone(), (stamp, f)); f
+                    let f = similar::fingerprint(&image); cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(item.id.clone(), (stamp, f)); f
                 }),
             };
             if let Some(f) = print { prints.push((item.id.clone(), f)); }
@@ -1557,7 +1576,7 @@ const FOLDER_SCAN_LIMIT: usize = 5000;
 const FOLDER_ENTRY_LIMIT: usize = 200_000;
 #[tauri::command]
 async fn library_similar_in_folder(app: AppHandle, id: String) -> Result<Value, String> {
-    let file = { let lib = st(&app).library.lock().unwrap(); let i = lib.get(&id).ok_or("That capture no longer exists.")?; if i.kind == "recording" { return Err("Only screenshots can be compared.".into()); } lib.thumb(&i).unwrap_or_else(|| lib.file(&i)) };
+    let file = { let lib = st(&app).library.lock().unwrap_or_else(std::sync::PoisonError::into_inner); let i = lib.get(&id).ok_or("That capture no longer exists.")?; if i.kind == "recording" { return Err("Only screenshots can be compared.".into()); } lib.thumb(&i).unwrap_or_else(|| lib.file(&i)) };
     let dialog = app.clone();
     let Some(folder) = blocking(move || dialog.dialog().file().set_title("Find Similar Pictures In…").blocking_pick_folder()).await.and_then(|f| f.into_path().ok()) else { return Ok(Value::Null) };
     let scan = folder.clone();
@@ -1595,14 +1614,14 @@ async fn library_similar_in_folder(app: AppHandle, id: String) -> Result<Value, 
     }).await.map_err(|e| e.to_string())??;
     // History shows the matches as pictures, so it may read them (and only the folder picked).
     let _ = app.asset_protocol_scope().allow_directory(&folder, true);
-    *FOLDER_MATCHES.get_or_init(Default::default).lock().unwrap() = found.iter().map(|(p, _)| p.clone()).collect();
+    *FOLDER_MATCHES.get_or_init(Default::default).lock().unwrap_or_else(std::sync::PoisonError::into_inner) = found.iter().map(|(p, _)| p.clone()).collect();
     Ok(json!({ "folder": folder.to_string_lossy(), "scanned": scanned, "capped": capped,
         "found": found.iter().enumerate().map(|(i, (p, d))| json!({ "index": i, "path": p.to_string_lossy(), "name": p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(), "distance": d })).collect::<Vec<_>>() }))
 }
 /// Opens, or shows in its folder, one of the files the last folder search found.
 #[tauri::command]
 async fn library_folder_match(index: usize, reveal_it: bool) -> Result<(), String> {
-    let file = FOLDER_MATCHES.get_or_init(Default::default).lock().unwrap().get(index).cloned().ok_or("That picture is no longer in the list.")?;
+    let file = FOLDER_MATCHES.get_or_init(Default::default).lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(index).cloned().ok_or("That picture is no longer in the list.")?;
     if reveal_it { reveal(&file) } else { open_path(&file) }
     Ok(())
 }
@@ -1638,11 +1657,11 @@ async fn describe_bytes(app: &AppHandle, mime: &str, bytes: &[u8]) -> Result<Str
 /// Sends the screenshot to the chosen AI service and keeps the description with it. Only this picture is sent, and only now.
 #[tauri::command]
 async fn library_describe(app: AppHandle, id: String) -> Result<String, String> {
-    let file = { let lib = st(&app).library.lock().unwrap(); let i = lib.get(&id).ok_or("That capture no longer exists.")?; if i.kind == "recording" { return Err("Only screenshots can be described.".into()); } lib.thumb(&i).unwrap_or_else(|| lib.file(&i)) };
+    let file = { let lib = st(&app).library.lock().unwrap_or_else(std::sync::PoisonError::into_inner); let i = lib.get(&id).ok_or("That capture no longer exists.")?; if i.kind == "recording" { return Err("Only screenshots can be described.".into()); } lib.thumb(&i).unwrap_or_else(|| lib.file(&i)) };
     let bytes = std::fs::read(&file).map_err(|e| format!("Couldn’t read the screenshot: {e}"))?;
     let mime = if file.extension().and_then(|e| e.to_str()).map_or(false, |e| e.eq_ignore_ascii_case("jpg") || e.eq_ignore_ascii_case("jpeg")) { "image/jpeg" } else { "image/png" };
     let text = describe_bytes(&app, mime, &bytes).await?;
-    st(&app).library.lock().unwrap().update(&id, |i| i.description = text.clone()).map_err(|e| format!("Couldn’t save History: {e}"))?;
+    st(&app).library.lock().unwrap_or_else(std::sync::PoisonError::into_inner).update(&id, |i| i.description = text.clone()).map_err(|e| format!("Couldn’t save History: {e}"))?;
     broadcast(&app, "library:changed", Value::Null);
     Ok(text)
 }
@@ -1696,7 +1715,7 @@ static CONNECTOR: Mutex<Option<(u16, Arc<std::sync::atomic::AtomicBool>)>> = Mut
 fn connector_file(app: &AppHandle) -> Option<PathBuf> { app.path().app_config_dir().ok().map(|d| d.join(mcp::FILE)) }
 fn apply_connector(app: &AppHandle) {
     let wanted = setting(app, "claude.connector").as_bool().unwrap_or(false);
-    let mut running = CONNECTOR.lock().unwrap();
+    let mut running = CONNECTOR.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if !wanted {
         if let Some((port, stop)) = running.take() { stop.store(true, std::sync::atomic::Ordering::SeqCst); let _ = std::net::TcpStream::connect(("127.0.0.1", port)); }
         if let Some(f) = connector_file(app) { let _ = std::fs::remove_file(f); }
@@ -1745,26 +1764,26 @@ fn capture_summary(lib: &Library, i: &Item, full: bool) -> Value {
 }
 async fn connector_call(app: &AppHandle, name: &str, args: &Value) -> Value {
     let arg_id = args["id"].as_str().unwrap_or("").to_string();
-    let found = || { let lib = st(app).library.lock().unwrap(); lib.get(&arg_id) };
+    let found = || { let lib = st(app).library.lock().unwrap_or_else(std::sync::PoisonError::into_inner); lib.get(&arg_id) };
     match name {
         "still_capture_screen" => {
             let grabs = match capture::grab_all() { Ok(g) => g, Err(e) => return mcp::text_result(&e, true) };
             let n = args["display"].as_u64().unwrap_or(1).max(1) as usize;
             let Some(grab) = grabs.get(n - 1).or(grabs.first()) else { return mcp::text_result("No display to capture.", true) };
             let (w, h) = grab.image.dimensions();
-            let item = match st(app).library.lock().unwrap().add(&capture::png(&grab.image), "screenshot", "png", None, w, h) { Ok(i) => i, Err(e) => return mcp::text_result(&e, true) };
+            let item = match st(app).library.lock().unwrap_or_else(std::sync::PoisonError::into_inner).add(&capture::png(&grab.image), "screenshot", "png", None, w, h) { Ok(i) => i, Err(e) => return mcp::text_result(&e, true) };
             make_thumb(app, &item); broadcast(app, "library:changed", Value::Null);
             json!({ "content": [{ "type": "text", "text": format!("Screenshot saved in Still as “{}” (id {}), {w} × {h}, display {} of {}.", item.title, item.id, n.min(grabs.len()), grabs.len()) }, image_for_claude(&grab.image)], "isError": false })
         }
         "still_list_captures" => {
-            let lib = st(app).library.lock().unwrap();
+            let lib = st(app).library.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             let limit = args["limit"].as_u64().unwrap_or(20).clamp(1, 50) as usize;
             let items: Vec<Value> = lib.search(args["query"].as_str().unwrap_or(""), args["kind"].as_str().unwrap_or("all")).iter().take(limit).map(|i| capture_summary(&lib, i, false)).collect();
             mcp::text_result(&serde_json::to_string_pretty(&items).unwrap_or_default(), false)
         }
         "still_get_capture" => {
             let Some(item) = found() else { return mcp::text_result("No capture with that id. Use still_list_captures to find one.", true) };
-            let (summary, file) = { let lib = st(app).library.lock().unwrap(); (capture_summary(&lib, &item, true), lib.file(&item)) };
+            let (summary, file) = { let lib = st(app).library.lock().unwrap_or_else(std::sync::PoisonError::into_inner); (capture_summary(&lib, &item, true), lib.file(&item)) };
             let mut content = vec![json!({ "type": "text", "text": serde_json::to_string_pretty(&summary).unwrap_or_default() })];
             if item.kind != "recording" { if let Some(image) = std::fs::read(&file).ok().and_then(|b| capture::decode(&b)) { content.push(image_for_claude(&image)); } }
             json!({ "content": content, "isError": false })
@@ -1800,7 +1819,7 @@ async fn connector_info() -> Value {
 #[tauri::command]
 async fn connector_add_to_claude(app: AppHandle) -> Result<bool, String> {
     let patch = json!({ "claude": { "connector": true } });
-    st(&app).settings.lock().unwrap().update(&patch);
+    st(&app).settings.lock().unwrap_or_else(std::sync::PoisonError::into_inner).update(&patch);
     after_settings(&app, &patch);
     let exe = stable_exe().map_err(|e| e.to_string())?.to_string_lossy().to_string();
     let bytes = mcpb::bundle(&app.package_info().version.to_string(), &exe, platform(), include_bytes!("../../web/icon.png"))?;
@@ -1837,7 +1856,7 @@ fn open_path(file: &Path) {
 }
 #[tauri::command]
 async fn library_open(app: AppHandle, id: String) {
-    let found = { let lib = st(&app).library.lock().unwrap(); lib.get(&id).map(|i| (i.kind.clone(), lib.file(&i))) };
+    let found = { let lib = st(&app).library.lock().unwrap_or_else(std::sync::PoisonError::into_inner); lib.get(&id).map(|i| (i.kind.clone(), lib.file(&i))) };
     match found { Some((kind, _)) if kind == "recording" => open_video(&app, &id), Some(_) => open_editor(&app, Some(&id), false), None => {} }
 }
 /// History's Combine: the chosen screenshots joined into one new capture, in the order they were picked, which opens
@@ -1847,14 +1866,14 @@ async fn library_combine(app: AppHandle, ids: Vec<String>, vertical: bool) -> Re
 fn library_combine_now(app: AppHandle, ids: Vec<String>, vertical: bool) -> Result<(), String> {
     if ids.len() < 2 { return Err("Choose two or more screenshots to combine.".into()); }
     let files: Vec<PathBuf> = {
-        let lib = st(&app).library.lock().unwrap();
+        let lib = st(&app).library.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         ids.iter().map(|id| lib.get(id).filter(|i| i.kind != "recording").map(|i| lib.file(&i)).ok_or("Only screenshots can be combined.")).collect::<Result<_, _>>()?
     };
     let images: Vec<image::RgbaImage> = files.iter().map(|f| std::fs::read(f).ok().and_then(|b| capture::decode(&b)).ok_or("Couldn’t read one of the screenshots")).collect::<Result<_, _>>()?;
     let joined = combine::combine(&images, vertical);
     let (w, h) = joined.dimensions();
     let title = format!("Combined {} screenshots", images.len());
-    let item = st(&app).library.lock().unwrap().add(&capture::png(&joined), "screenshot", "png", Some(title), w, h)?;
+    let item = st(&app).library.lock().unwrap_or_else(std::sync::PoisonError::into_inner).add(&capture::png(&joined), "screenshot", "png", Some(title), w, h)?;
     broadcast(&app, "library:changed", Value::Null);
     let a = app.clone();
     let _ = app.run_on_main_thread(move || open_editor(&a, Some(&item.id), false));
@@ -1862,17 +1881,17 @@ fn library_combine_now(app: AppHandle, ids: Vec<String>, vertical: bool) -> Resu
 }
 #[tauri::command]
 async fn library_play(app: AppHandle, id: String) {
-    let file = { let lib = st(&app).library.lock().unwrap(); lib.get(&id).map(|i| lib.file(&i)) };
+    let file = { let lib = st(&app).library.lock().unwrap_or_else(std::sync::PoisonError::into_inner); lib.get(&id).map(|i| lib.file(&i)) };
     if let Some(f) = file { open_path(&f); }
 }
 #[tauri::command]
 async fn library_pin(app: AppHandle, id: String) {
-    let file = { let lib = st(&app).library.lock().unwrap(); lib.get(&id).map(|i| lib.file(&i)) };
+    let file = { let lib = st(&app).library.lock().unwrap_or_else(std::sync::PoisonError::into_inner); lib.get(&id).map(|i| lib.file(&i)) };
     if let Some(bytes) = file.and_then(|f| std::fs::read(f).ok()) { if let Some(img) = capture::decode(&bytes) { pin_image(&app, &img); } }
 }
 #[tauri::command]
 async fn library_drag(app: AppHandle, window: tauri::Window, id: String) {
-    let file = { let lib = st(&app).library.lock().unwrap(); lib.get(&id).map(|i| lib.file(&i)) };
+    let file = { let lib = st(&app).library.lock().unwrap_or_else(std::sync::PoisonError::into_inner); lib.get(&id).map(|i| lib.file(&i)) };
     if let Some(f) = file { start_drag(&app, window, f); }
 }
 
@@ -1916,7 +1935,7 @@ fn editor_save_bytes(app: AppHandle, id: String, bytes: Vec<u8>, project: Value)
         Some(size) => (bytes, "png", size),
         None => { let image = capture::decode(&bytes).ok_or("Bad image")?; (capture::png(&image), "png", image.dimensions()) }
     };
-    let mut lib = st(&app).library.lock().unwrap();
+    let mut lib = st(&app).library.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     // An editor whose capture was deleted mustn't quietly re-create it on autosave.
     if !id.is_empty() && lib.get(&id).is_none() { return Err("That capture no longer exists.".into()); }
     let id = if !id.is_empty() { lib.replace_file(&id, &encoded, ext)?; lib.update(&id, |i| { i.width = w; i.height = h; })?; id }
@@ -2019,7 +2038,7 @@ fn watermark_choose_image_now(app: AppHandle) -> Result<Option<String>, String> 
     let file = dir.join("watermark.png");
     std::fs::write(&file, capture::png(&image)).map_err(|e| e.to_string())?;
     let path = file.to_string_lossy().to_string();
-    st(&app).settings.lock().unwrap().update(&json!({ "watermark": { "kind": "image", "image": path } }));
+    st(&app).settings.lock().unwrap_or_else(std::sync::PoisonError::into_inner).update(&json!({ "watermark": { "kind": "image", "image": path } }));
     Ok(Some(path))
 }
 #[tauri::command]
@@ -2088,13 +2107,13 @@ async fn capture_action(app: AppHandle, action: String) { run_action(&app, &acti
 async fn ocr_result(app: AppHandle, window: tauri::Window, text: String, error: Option<String>) { blocking(move || ocr_result_now(app, window, text, error)).await }
 fn ocr_result_now(app: AppHandle, window: tauri::Window, text: String, error: Option<String>) {
     // The QR scan is taken before the window goes: closing it clears whatever is left of this run.
-    let scan = st(&app).session.lock().unwrap().qr.remove(window.label());
+    let scan = st(&app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner).qr.remove(window.label());
     let _ = window.close();
     // Only this run's picture: another Capture Text can still be reading its own.
     let _ = std::fs::remove_file(ocr_file(window.label()));
     // A large, noisy picture can keep the QR scan busy for many seconds. The text shouldn't wait for that.
     let codes = scan.and_then(|s| s.recv_timeout(Duration::from_secs(2)).ok()).unwrap_or_default();
-    if let Some(dir) = st(&app).session.lock().unwrap().selftest.clone() { let _ = std::fs::write(dir.join("ocr.txt"), &text); return; }
+    if let Some(dir) = st(&app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner).selftest.clone() { let _ = std::fs::write(dir.join("ocr.txt"), &text); return; }
     // A failed OCR run still has the QR codes to give.
     if let Some(e) = error.filter(|_| codes.is_empty()) { notify(&app, "Text recognition failed", &e); return; }
     let text = qr::with_text(&text, &codes);
@@ -2107,15 +2126,15 @@ fn ocr_result_now(app: AppHandle, window: tauri::Window, text: String, error: Op
 /// light stays off until the user has committed to recording.
 #[tauri::command]
 async fn recording_prepared(app: AppHandle) {
-    let Some(place) = st(&app).session.lock().unwrap().recorded else { return };
+    let Some(place) = st(&app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner).recorded else { return };
     open_marks(&app, place);
     if setting(&app, "recording.camera").as_bool().unwrap_or(false) { open_camera(&app, place); }
-    if st(&app).session.lock().unwrap().recording.is_none() { end_recording_extras(&app); }
+    if st(&app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner).recording.is_none() { end_recording_extras(&app); }
 }
 #[tauri::command]
 async fn recording_started(app: AppHandle) {
     {
-        let mut s = st(&app).session.lock().unwrap();
+        let mut s = st(&app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         s.recording_began = Some(std::time::Instant::now());
         // Where the pointer goes is only watched while recording, and only where it can be (not on Wayland).
         if let Some(place) = s.recorded { s.trail = marks::trail(place.area).ok(); }
@@ -2125,8 +2144,8 @@ async fn recording_started(app: AppHandle) {
 #[tauri::command]
 async fn recording_listen(app: AppHandle, on: bool) {
     // The controls say "listen" when recording runs and "don't" when it pauses or stops: the trail's clock follows.
-    if let Some(trail) = &st(&app).session.lock().unwrap().trail { trail.pause(!on); }
-    if on { start_listening(&app); } else { let listener = st(&app).session.lock().unwrap().listener.take(); drop(listener); }
+    if let Some(trail) = &st(&app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner).trail { trail.pause(!on); }
+    if on { start_listening(&app); } else { let listener = st(&app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner).listener.take(); drop(listener); }
 }
 #[tauri::command]
 async fn recording_finished(app: AppHandle) { end_recording_extras(&app); }
@@ -2155,7 +2174,7 @@ fn recording_begin_now(app: AppHandle) -> Result<(), String> {
     started
 }
 fn start_native(app: AppHandle) -> Result<(), String> {
-    let (params, place) = { let s = st(&app).session.lock().unwrap(); (s.recording.clone(), s.recorded) };
+    let (params, place) = { let s = st(&app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner); (s.recording.clone(), s.recorded) };
     let (Some(params), Some(place)) = (params, place) else { return Err("There is no recording to start.".into()) };
     let rect = &params["rect"];
     let crop = record::even_crop(rect["x"].as_f64().unwrap_or(0.0), rect["y"].as_f64().unwrap_or(0.0), rect["w"].as_f64().unwrap_or(0.0), rect["h"].as_f64().unwrap_or(0.0),
@@ -2176,7 +2195,7 @@ fn start_native(app: AppHandle) -> Result<(), String> {
     let (codec, sound): (Vec<String>, Vec<String>) = handle.warnings.iter().cloned().partition(|w| w.contains("H.265"));
     let warnings = sound.join(" ");
     {
-        let mut s = st(&app).session.lock().unwrap();
+        let mut s = st(&app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         // Stopped or cancelled while the recorder was starting: it must not go on recording with no controls.
         if s.recording.is_none() { drop(s); handle.cancel(); return Err("The recording was stopped before it started.".into()); }
         s.cursor_separate = separate;
@@ -2191,20 +2210,20 @@ async fn recording_stop(app: AppHandle) -> Result<(), String> { blocking(move ||
 fn recording_stop_now(app: AppHandle) -> Result<(), String> { finish_native(&app) }
 #[tauri::command]
 async fn recording_pause(app: AppHandle, on: bool) {
-    let recorder = st(&app).session.lock().unwrap().recorder.clone();
+    let recorder = st(&app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner).recorder.clone();
     if let Some(recorder) = recorder { recorder.pause(on); }
 }
 #[tauri::command]
 async fn recording_restart(app: AppHandle) {
-    let recorder = st(&app).session.lock().unwrap().recorder.clone();
+    let recorder = st(&app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner).recorder.clone();
     if let Some(recorder) = recorder { recorder.restart(); }
-    if let Some(trail) = &st(&app).session.lock().unwrap().trail { trail.restart(); }
+    if let Some(trail) = &st(&app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner).trail { trail.restart(); }
 }
 
 /// Ends a recording made by Still's own recorder and puts it in the library.
 fn finish_native(app: &AppHandle) -> Result<(), String> {
     let _saving = Saving::begin();
-    let Some(recorder) = st(app).session.lock().unwrap().recorder.take() else { return Ok(()) }; // Already finished.
+    let Some(recorder) = st(app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner).recorder.take() else { return Ok(()) }; // Already finished.
     let finished = recorder.stop();
     // Nothing worth keeping came of it: make sure the recorder lets go of the file, which it then deletes.
     if finished.is_err() { recorder.cancel(); }
@@ -2253,7 +2272,7 @@ async fn recording_chunk_raw(app: AppHandle, request: tauri::ipc::Request<'_>) -
 fn append_recording(app: &AppHandle, bytes: &[u8], ext: &str) -> Result<(), String> {
     let app = app.clone();
     {
-        let mut s = st(&app).session.lock().unwrap();
+        let mut s = st(&app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         // A chunk arriving after Still has already ended the recording belongs to nothing.
         if s.recording.is_none() { return Ok(()); }
         s.recording_ext = if ext == "mp4" { "mp4".into() } else { "webm".into() };
@@ -2270,14 +2289,14 @@ fn append_recording(app: &AppHandle, bytes: &[u8], ext: &str) -> Result<(), Stri
 #[tauri::command]
 async fn recording_reset(app: AppHandle) {
     let _ = std::fs::remove_file(recording_part(&app));
-    if let Some(trail) = &st(&app).session.lock().unwrap().trail { trail.restart(); }
+    if let Some(trail) = &st(&app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner).trail { trail.restart(); }
 }
 #[tauri::command]
 async fn recording_save(app: AppHandle, ext: String, duration: f64) -> Result<(), String> { blocking(move || recording_save_now(app, ext, duration)).await }
 fn recording_save_now(app: AppHandle, ext: String, duration: f64) -> Result<(), String> {
     let part = recording_part(&app);
     // Still may already have ended and saved this recording itself (see request_stop); then there is nothing left to do.
-    if st(&app).session.lock().unwrap().recording.is_none() { let _ = std::fs::remove_file(&part); return Ok(()); }
+    if st(&app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner).recording.is_none() { let _ = std::fs::remove_file(&part); return Ok(()); }
     let size = std::fs::metadata(&part).map(|m| m.len()).map_err(|e| format!("The recording’s file couldn’t be read: {e}"))?;
     if size == 0 { let _ = std::fs::remove_file(&part); stop_recording_state(&app); return Err("No video was captured.".into()); }
     store_recording(&app, &part, if ext == "mp4" { "mp4" } else { "webm" }, duration)
@@ -2285,7 +2304,7 @@ fn recording_save_now(app: AppHandle, ext: String, duration: f64) -> Result<(), 
 /// Ends a recording whose controls can't finish it themselves, keeping whatever was already written.
 /// Returns true when a video was saved.
 fn salvage_recording(app: &AppHandle) -> bool {
-    let (ext, began) = { let s = st(app).session.lock().unwrap(); (s.recording_ext.clone(), s.recording_began) };
+    let (ext, began) = { let s = st(app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner); (s.recording_ext.clone(), s.recording_began) };
     let part = recording_part(app);
     if std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0) == 0 { let _ = std::fs::remove_file(&part); stop_recording_state(app); return false; }
     let duration = began.map(|t| t.elapsed().as_secs_f64()).unwrap_or(0.0);
@@ -2298,9 +2317,9 @@ fn salvage_recording(app: &AppHandle) -> bool {
 /// The file is moved into the library (see Library::add_file); if that fails it's moved to the Desktop instead.
 fn store_recording(app: &AppHandle, file: &std::path::Path, ext: &str, duration: f64) -> Result<(), String> {
     let _saving = Saving::begin();
-    let (trail, separate) = { let mut s = st(app).session.lock().unwrap(); (s.trail.take().map(marks::Trail::finish), std::mem::take(&mut s.cursor_separate)) };
+    let (trail, separate) = { let mut s = st(app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner); (s.trail.take().map(marks::Trail::finish), std::mem::take(&mut s.cursor_separate)) };
     stop_recording_state(app);
-    let added = st(app).library.lock().unwrap().add_file(file, "recording", ext, None, 0, 0);
+    let added = st(app).library.lock().unwrap_or_else(std::sync::PoisonError::into_inner).add_file(file, "recording", ext, None, 0, 0);
     let item = match added {
         Ok(item) => item,
         Err(e) => {
@@ -2312,11 +2331,11 @@ fn store_recording(app: &AppHandle, file: &std::path::Path, ext: &str, duration:
             };
         }
     };
-    let _ = st(app).library.lock().unwrap().update(&item.id, |i| i.duration = duration);
+    let _ = st(app).library.lock().unwrap_or_else(std::sync::PoisonError::into_inner).update(&item.id, |i| i.duration = duration);
     // The video editor reads the path and clicks from here, and keeps its own settings beside them.
     let mut project = trail.filter(|t| t["pointer"].as_array().is_some_and(|p| !p.is_empty())).unwrap_or(Value::Null);
     if separate { if project.is_null() { project = json!({}); } project["cursor"] = json!("separate"); }
-    if !project.is_null() { let _ = st(app).library.lock().unwrap().save_project(&item.id, &project); }
+    if !project.is_null() { let _ = st(app).library.lock().unwrap_or_else(std::sync::PoisonError::into_inner).save_project(&item.id, &project); }
     if setting(app, "afterRecording.save").as_bool().unwrap_or(true) { if let Err(e) = export_item(app, &item.id, None) { notify(app, "Couldn’t save to your folder", &e); } }
     if setting(app, "afterRecording.quickAccess").as_bool().unwrap_or(true) { show_preview(app, &item, false); }
     broadcast(app, "library:changed", Value::Null);
@@ -2326,7 +2345,7 @@ fn store_recording(app: &AppHandle, file: &std::path::Path, ext: &str, duration:
 /// the recording ends here and whatever it had already written is saved. Stopping is never a dead end.
 fn request_stop(app: &AppHandle) {
     // Still's own recorder stops here, without the controls' page.
-    if st(app).session.lock().unwrap().recorder.is_some() {
+    if st(app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner).recorder.is_some() {
         let app = app.clone();
         std::thread::spawn(move || { let _ = finish_native(&app); });
         return;
@@ -2335,7 +2354,7 @@ fn request_stop(app: &AppHandle) {
     let app = app.clone();
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_secs(8));
-        if st(&app).session.lock().unwrap().recording.is_none() { return; }
+        if st(&app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner).recording.is_none() { return; }
         stop_unanswered(&app);
     });
 }
@@ -2346,8 +2365,8 @@ fn stop_unanswered(app: &AppHandle) {
     while (NATIVE_STARTING.load(std::sync::atomic::Ordering::SeqCst) || SAVING.load(std::sync::atomic::Ordering::SeqCst) > 0) && std::time::Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(100));
     }
-    if st(app).session.lock().unwrap().recorder.is_some() { let _ = finish_native(app); return; }
-    if st(app).session.lock().unwrap().recording.is_none() { return; }
+    if st(app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner).recorder.is_some() { let _ = finish_native(app); return; }
+    if st(app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner).recording.is_none() { return; }
     if !salvage_recording(app) { notify(app, "Recording stopped", "The recording controls stopped responding before any video was captured."); }
 }
 
@@ -2361,12 +2380,12 @@ impl Drop for Saving { fn drop(&mut self) { SAVING.fetch_sub(1, std::sync::atomi
 /// Quitting or installing an update mid-recording stops and saves the recording first, rather than emptying the
 /// temporary folder with the video still in it. Returns once it is saved, or once saving has had its chance.
 fn save_recording_before_exit(app: &AppHandle) {
-    let (recording, native) = { let s = st(app).session.lock().unwrap(); (s.recording.is_some(), s.recorder.is_some()) };
+    let (recording, native) = { let s = st(app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner); (s.recording.is_some(), s.recorder.is_some()) };
     if native { let _ = finish_native(app); }
     else if recording {
         let _ = app.emit_to("hud", "hud:stop", ());
         let deadline = std::time::Instant::now() + Duration::from_secs(8);
-        while st(app).session.lock().unwrap().recording.is_some() && std::time::Instant::now() < deadline { std::thread::sleep(Duration::from_millis(100)); }
+        while st(app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner).recording.is_some() && std::time::Instant::now() < deadline { std::thread::sleep(Duration::from_millis(100)); }
         stop_unanswered(app);
     }
     let deadline = std::time::Instant::now() + Duration::from_secs(60);
@@ -2378,7 +2397,7 @@ async fn recording_tick(app: AppHandle, seconds: u64, paused: bool) {
     show_recording_time(&app, seconds, paused);
     // Still's own recorder stopped by itself (a full disk, say): end the recording now and keep what it recorded,
     // rather than letting the clock run on with nothing being recorded.
-    let failed = st(&app).session.lock().unwrap().recorder.as_ref().is_some_and(|r| r.failed());
+    let failed = st(&app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner).recorder.as_ref().is_some_and(|r| r.failed());
     if failed { std::thread::spawn(move || { let _ = finish_native(&app); }); }
 }
 
@@ -2388,13 +2407,13 @@ async fn recording_tick(app: AppHandle, seconds: u64, paused: bool) {
 // here until the finished export arrives.
 fn video_source(app: &AppHandle, window: &tauri::Window) -> Result<(Item, PathBuf), String> {
     let id = window.label().strip_prefix("video-").ok_or("This window has no recording.")?;
-    let lib = st(app).library.lock().unwrap();
+    let lib = st(app).library.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let item = lib.get(id).ok_or("That recording no longer exists.")?;
     let file = lib.file(&item);
     Ok((item, file))
 }
 fn take_export_target(app: &AppHandle, window: &tauri::Window) -> Result<PathBuf, String> {
-    st(app).session.lock().unwrap().export_targets.remove(window.label()).ok_or_else(|| "Choose where to save the export first.".to_string())
+    st(app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner).export_targets.remove(window.label()).ok_or_else(|| "Choose where to save the export first.".to_string())
 }
 #[tauri::command]
 async fn video_export_target(app: AppHandle, window: tauri::Window, ext: String) -> Result<Option<String>, String> { blocking(move || video_export_target_now(app, window, ext)).await }
@@ -2406,7 +2425,7 @@ fn video_export_target_now(app: AppHandle, window: tauri::Window, ext: String) -
     let Some(chosen) = app.dialog().file().set_directory(folder).set_file_name(suggested).add_filter(ext.to_uppercase(), &[ext.as_str()]).blocking_save_file().and_then(|f| f.into_path().ok()) else { return Ok(None) };
     let target = video::export_path(chosen, &ext);
     if video::is_same_file(&target, &source) { return Err("That’s the original recording. Choose another name so it’s kept.".into()); }
-    st(&app).session.lock().unwrap().export_targets.insert(window.label().to_string(), target.clone());
+    st(&app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner).export_targets.insert(window.label().to_string(), target.clone());
     Ok(Some(target.to_string_lossy().to_string()))
 }
 #[tauri::command]
@@ -2453,7 +2472,7 @@ fn video_image_save_bytes(app: AppHandle, bytes: Vec<u8>, title: String, open: b
     let image = capture::decode(&bytes).ok_or("Bad image")?;
     let (w, h) = image.dimensions();
     let title = title.trim().chars().take(120).collect::<String>();
-    let item = st(&app).library.lock().unwrap().add(&capture::png(&image), "screenshot", "png", if title.is_empty() { None } else { Some(title) }, w, h)?;
+    let item = st(&app).library.lock().unwrap_or_else(std::sync::PoisonError::into_inner).add(&capture::png(&image), "screenshot", "png", if title.is_empty() { None } else { Some(title) }, w, h)?;
     let _ = copy_image(&app, &image);
     broadcast(&app, "library:changed", Value::Null);
     if open { let (a, id) = (app.clone(), item.id.clone()); let _ = app.run_on_main_thread(move || open_editor(&a, Some(&id), false)); }
@@ -2482,7 +2501,7 @@ fn video_music_choose_now(app: AppHandle, window: tauri::Window) -> Result<Optio
 #[tauri::command]
 async fn video_project_save(app: AppHandle, window: tauri::Window, project: Value) -> Result<(), String> {
     let (item, _) = video_source(&app, &window)?;
-    st(&app).library.lock().unwrap().save_project(&item.id, &project)
+    st(&app).library.lock().unwrap_or_else(std::sync::PoisonError::into_inner).save_project(&item.id, &project)
 }
 #[tauri::command]
 async fn video_export_copy(app: AppHandle, window: tauri::Window) -> Result<String, String> {
@@ -2504,7 +2523,7 @@ fn write_private(file: &Path, token: &str) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn update_status(app: AppHandle) -> Value { st(&app).session.lock().unwrap().update.clone() }
+async fn update_status(app: AppHandle) -> Value { st(&app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner).update.clone() }
 #[tauri::command]
 async fn update_check(app: AppHandle) { check_update(&app, true); }
 #[tauri::command]
@@ -2519,13 +2538,13 @@ fn self_test(app: AppHandle, dir: PathBuf) {
         let mut log = |k: &str, v: Value| { println!("[self-test] {k}: {v}"); results.insert(k.into(), v); };
         let wait = |ms| std::thread::sleep(Duration::from_millis(ms));
         let snap = |name: &str| { if let Ok(g) = capture::grab_all() { let _ = std::fs::write(dir.join(format!("{name}.png")), capture::png(&g[0].image)); } };
-        let count = || st(&app).library.lock().unwrap().items.len();
+        let count = || st(&app).library.lock().unwrap_or_else(std::sync::PoisonError::into_inner).items.len();
         let has_image = || app.clipboard().read_image().map(|i| i.width() > 0).unwrap_or(false);
         let before = count();
         capture_fullscreen(&app);
         wait(2500);
         log("fullscreenAdded", json!(count() == before + 1));
-        let preview = st(&app).session.lock().unwrap().previews.first().cloned();
+        let preview = st(&app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner).previews.first().cloned();
         let preview_win = preview.as_ref().and_then(|(l, _)| app.get_webview_window(l));
         log("previewCreated", json!(preview.is_some()));
         log("previewVisible", json!(preview_win.as_ref().map(|w| w.is_visible().unwrap_or(false)).unwrap_or(false)));
@@ -2543,7 +2562,7 @@ fn self_test(app: AppHandle, dir: PathBuf) {
         wait(3000);
         log("historyFromSettings", json!(app.get_webview_window("history").map(|w| w.is_visible().unwrap_or(false)).unwrap_or(false)));
         snap("1b-history");
-        let shot = st(&app).library.lock().unwrap().items.first().cloned();
+        let shot = st(&app).library.lock().unwrap_or_else(std::sync::PoisonError::into_inner).items.first().cloned();
         if let (Some(item), Some(w)) = (shot.as_ref(), app.get_webview_window("history")) {
             let _ = w.eval(&format!("still.invoke('library:open', '{}')", item.id));
             wait(3500);
@@ -2552,26 +2571,26 @@ fn self_test(app: AppHandle, dir: PathBuf) {
         }
         start_selection(&app, "screenshot", 0, false);
         wait(3000);
-        let overlays = st(&app).session.lock().unwrap().overlays.clone();
+        let overlays = st(&app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner).overlays.clone();
         log("overlayWindows", json!(overlays.len()));
         log("overlayPreWarmed", json!(overlays.iter().any(|l| l.starts_with("overlay-warm-"))));
         log("windowList", json!(capture::list_windows(1.0).len()));
         snap("2-overlay");
-        let display = st(&app).session.lock().unwrap().grabs.first().map(|g| g.id).unwrap_or(0);
+        let display = st(&app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner).grabs.first().map(|g| g.id).unwrap_or(0);
         finish_selection(&app, json!({ "displayId": display, "purpose": "screenshot", "px": { "x": 50, "y": 50, "w": 300, "h": 200 }, "rect": Value::Null }));
         wait(2500);
-        let first = st(&app).library.lock().unwrap().items.first().cloned();
+        let first = st(&app).library.lock().unwrap_or_else(std::sync::PoisonError::into_inner).items.first().cloned();
         log("areaSize", json!(first.as_ref().map(|i| format!("{}x{}", i.width, i.height))));
         snap("3-after-area");
         let before = count();
         previous::capture_again(&app);
         wait(2000);
         log("previousAreaAdded", json!(count() == before + 1));
-        log("previousAreaSize", json!(st(&app).library.lock().unwrap().items.first().map(|i| format!("{}x{}", i.width, i.height))));
+        log("previousAreaSize", json!(st(&app).library.lock().unwrap_or_else(std::sync::PoisonError::into_inner).items.first().map(|i| format!("{}x{}", i.width, i.height))));
         let before = count();
         start_selection(&app, "scroll", 0, false);
         wait(3000);
-        let display = st(&app).session.lock().unwrap().grabs.first().map(|g| g.id).unwrap_or(0);
+        let display = st(&app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner).grabs.first().map(|g| g.id).unwrap_or(0);
         finish_selection(&app, json!({ "displayId": display, "purpose": "scroll", "px": { "x": 50, "y": 50, "w": 300, "h": 200 }, "rect": Value::Null }));
         wait(2500);
         log("scrollControls", json!(app.get_webview_window("scroll").is_some()));
@@ -2579,12 +2598,12 @@ fn self_test(app: AppHandle, dir: PathBuf) {
         scroll::stop(&app, true);
         wait(2500);
         log("scrollAdded", json!(count() == before + 1));
-        st(&app).settings.lock().unwrap().update(&json!({ "hideDesktopIcons": true }));
+        st(&app).settings.lock().unwrap_or_else(std::sync::PoisonError::into_inner).update(&json!({ "hideDesktopIcons": true }));
         let hidden = desktop::hide(&app);
         log("desktopIconsHidden", json!(hidden.is_some()));
         snap("3c-icons-hidden");
         drop(hidden);
-        st(&app).settings.lock().unwrap().update(&json!({ "hideDesktopIcons": false }));
+        st(&app).settings.lock().unwrap_or_else(std::sync::PoisonError::into_inner).update(&json!({ "hideDesktopIcons": false }));
         if let Some(item) = first {
             let label = format!("editor-{}", item.id);
             let a = app.clone(); let id = item.id.clone();
@@ -2597,24 +2616,24 @@ fn self_test(app: AppHandle, dir: PathBuf) {
             snap("4-editor");
         }
         // Recording extras: they open and listen, a missing camera closes only the bubble, and nothing outlives the recording.
-        st(&app).settings.lock().unwrap().update(&json!({ "recording": { "clicks": true, "keys": true } }));
+        st(&app).settings.lock().unwrap_or_else(std::sync::PoisonError::into_inner).update(&json!({ "recording": { "clicks": true, "keys": true } }));
         let (area, screen) = (marks::Area { x: 100.0, y: 100.0, w: 400.0, h: 300.0 }, marks::Area { x: 0.0, y: 0.0, w: 1280.0, h: 720.0 });
-        { let mut s = st(&app).session.lock().unwrap(); s.recording = Some(Value::Null); s.recorded = Some(Recorded { area, display: screen, scale: 1.0 }); }
+        { let mut s = st(&app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner); s.recording = Some(Value::Null); s.recorded = Some(Recorded { area, display: screen, scale: 1.0 }); }
         log("globalInput", json!(marks::available()));
         open_marks(&app, Recorded { area, display: screen, scale: 1.0 });
         open_camera(&app, Recorded { area, display: screen, scale: 1.0 });
         start_listening(&app);
         wait(1000);
         log("marksWindow", json!(app.get_webview_window("marks").map(|w| w.is_visible().unwrap_or(false)).unwrap_or(false)));
-        log("marksListening", json!(st(&app).session.lock().unwrap().listener.is_some()));
+        log("marksListening", json!(st(&app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner).listener.is_some()));
         wait(4000);
         log("cameraBubbleOpen", json!(app.get_webview_window("camera").is_some()));
         snap("5-recording-extras");
         end_recording_extras(&app);
-        st(&app).session.lock().unwrap().recording = None;
-        st(&app).settings.lock().unwrap().update(&json!({ "recording": { "clicks": false, "keys": false } }));
+        st(&app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner).recording = None;
+        st(&app).settings.lock().unwrap_or_else(std::sync::PoisonError::into_inner).update(&json!({ "recording": { "clicks": false, "keys": false } }));
         wait(500);
-        log("extrasClosed", json!(app.get_webview_window("marks").is_none() && app.get_webview_window("camera").is_none() && st(&app).session.lock().unwrap().listener.is_none()));
+        log("extrasClosed", json!(app.get_webview_window("marks").is_none() && app.get_webview_window("camera").is_none() && st(&app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner).listener.is_none()));
         // Still's own recorder: three seconds of a 400×300 area, finished into a real MP4 (Windows only).
         match record::available() {
             Err(reason) => log("nativeRecorder", json!(reason)),
@@ -2710,7 +2729,7 @@ pub fn run() {
                 .on_tray_icon_event(|tray, e| if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = e {
                     // While recording, a click stops it, like the Mac's menu bar button.
                     let app = tray.app_handle();
-                    let recording = st(app).session.lock().unwrap().recording.is_some();
+                    let recording = st(app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner).recording.is_some();
                     run_action(app, if recording { "record" } else { "area" });
                 })
                 .build(app)?;
@@ -2719,15 +2738,15 @@ pub fn run() {
             apply_login_item(&handle);
             std::thread::spawn({ let h = handle.clone(); move || {
                 // Captures whose files were moved or deleted while Still was closed leave History now, off the start.
-                let (items, paths) = { let lib = st(&h).library.lock().unwrap(); (lib.items.clone(), lib.paths()) };
+                let (items, paths) = { let lib = st(&h).library.lock().unwrap_or_else(std::sync::PoisonError::into_inner); (lib.items.clone(), lib.paths()) };
                 let gone = Library::missing(&paths, &items);
-                if !gone.is_empty() && st(&h).library.lock().unwrap().forget(&gone) { broadcast(&h, "library:changed", Value::Null); }
+                if !gone.is_empty() && st(&h).library.lock().unwrap_or_else(std::sync::PoisonError::into_inner).forget(&gone) { broadcast(&h, "library:changed", Value::Null); }
                 std::thread::sleep(Duration::from_secs(3)); warm_overlays(&h); backfill_thumbs(&h);
             } });
             let args: Vec<String> = std::env::args().collect();
             if let Some(dir) = args.iter().find_map(|a| a.strip_prefix("--self-test=")) {
                 let dir = PathBuf::from(dir);
-                st(&handle).session.lock().unwrap().selftest = Some(dir.clone());
+                st(&handle).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner).selftest = Some(dir.clone());
                 std::thread::spawn({ let h = handle.clone(); move || { std::thread::sleep(Duration::from_secs(2)); self_test(h, dir) } });
                 return Ok(());
             }
@@ -2739,7 +2758,7 @@ pub fn run() {
             if run_args(&handle, &args) {}
             else if args.iter().any(|a| a == "--editor-demo") { open_editor(&handle, None, false); }
             else if !args.iter().any(|a| a == "--hidden") && !setting(&handle, "welcomed").as_bool().unwrap_or(false) {
-                st(&handle).settings.lock().unwrap().update(&json!({ "welcomed": true }));
+                st(&handle).settings.lock().unwrap_or_else(std::sync::PoisonError::into_inner).update(&json!({ "welcomed": true }));
                 open_settings(&handle, None);
             }
             Ok(())
