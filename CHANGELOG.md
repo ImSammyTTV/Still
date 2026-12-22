@@ -4,6 +4,30 @@ What changed in each version of Still. The newest is at the top. Each section be
 GitHub, so write for people using Still: what they'll notice, in plain words. Describe Still's own features only: never
 name or compare with other apps or services.
 
+## v1.2.66 — 2026-12-22
+
+- **Captures open right away** (Windows, Linux). The capture overlay waited almost a second before it appeared, then
+  showed the screen as it had been, which looked like a freeze. It now opens as soon as it's ready, and pressing the
+  shortcut twice no longer says a capture is already running.
+- **A new logo and brighter colours** (Mac, Windows, Linux). Still has a colourful new icon in the Dock, the taskbar and
+  the tray, and blue buttons and highlights in place of the grey, in light and dark mode.
+- **The pointer never disappears** (Mac, Windows, Linux). Choosing a window keeps a real pointer on screen at all times,
+  and on the Mac it has the right shape on every display.
+- **Escape always gets you out** (Mac). It closes the capture overlay even if another app has taken the keyboard, and
+  the overlay closes by itself when a display is unplugged or goes to sleep.
+- **Keep capturing while a recording is saved** (Mac). Shortcuts used to do nothing until a finished recording was ready.
+- **No more getting stuck** (Mac, Windows, Linux). A capture or recording that the system never answers is called off with
+  a message, and two rare ways the whole app could lock up on Windows and Linux are fixed.
+- **Copying is reliable** (Windows). A screenshot sometimes didn't reach the clipboard. If text or a colour can't be
+  copied, Still now says so.
+- **Recordings are safer** (Windows). Letting the computer sleep, a slow disk or a full one no longer costs you the
+  recording.
+- **Smoother video editor** (Windows, Linux). It no longer works flat out when the video is at its end, and very long
+  exports don't fail in the last step.
+- **Safer editing** (Mac, Windows, Linux). A label you're still typing is kept when you close the editor. On the Mac,
+  dragging a big blur no longer uses gigabytes of memory, and large pictures are added and saved without a pause.
+- **Tidier Floating Preview** (Windows, Linux). The Copy button's label no longer covers the button beside it.
+
 ## v1.2.65 — 2026-11-25
 
 - **Record in HDR** (Mac). Turn on Record in HDR in Settings → Recording to keep the brightness and colour of an HDR
