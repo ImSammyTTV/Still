@@ -118,6 +118,7 @@ public enum ImageRenderer {
     /// How much a Loupe enlarges what's under it.
     public static let loupeZoom: CGFloat = 2
     private static func draw(marks: [Mark], in ctx: CGContext, source: CGImage, cache: PreviewCache? = nil) {
+        cache?.keepOnly(marks)
         let height = CGFloat(source.height)
         let p: (PixelPoint) -> CGPoint = { CGPoint(x: $0.x, y: height-$0.y) }
         let r: (CGRect) -> CGRect = { CGRect(x: $0.minX, y: height-$0.maxY, width: $0.width, height: $0.height) }
@@ -335,25 +336,34 @@ public enum ImageRenderer {
 /// Decoded pieces an edit session redraws many times: finished blur and pixelate regions, dropped-in pictures and the
 /// custom background. Only previews use it; exports always render from scratch. Use one per editor, on one thread.
 public final class PreviewCache {
-    private struct PatchKey: Hashable { let id: UUID; let tool: MarkTool; let rect: [CGFloat]; let width: Double; let style: String? }
+    private struct PatchKey: Equatable { let id: UUID; let tool: MarkTool; let rect: [CGFloat]; let width: Double; let style: String? }
     private var source: CGImage?
-    private var patches: [PatchKey: CGImage] = [:]
+    /// One finished region per mark, replaced when the mark moves or changes. (It was one per position the mark had
+    /// ever had, up to 64: dragging a big blur held gigabytes, and a picture with more than 64 of them redid every one
+    /// on every move of the mouse.)
+    private var patches: [UUID: (key: PatchKey, image: CGImage)] = [:]
     private var pictures: [UUID: (data: Data, image: CGImage)] = [:]
     private var backdrop: (data: Data, image: CGImage)?
     public init() {}
+    /// How many finished regions are held, for the tests.
+    var patchCount: Int { patches.count }
+    /// Lets go of the pieces of marks that are no longer in the picture.
+    fileprivate func keepOnly(_ marks: [Mark]) {
+        let ids = Set(marks.map(\.id))
+        if patches.keys.contains(where: { !ids.contains($0) }) { patches = patches.filter { ids.contains($0.key) } }
+        if pictures.keys.contains(where: { !ids.contains($0) }) { pictures = pictures.filter { ids.contains($0.key) } }
+    }
     fileprivate func patch(_ mark: Mark, cropRect: CGRect, source: CGImage) -> CGImage? {
         if self.source !== source { self.source = source; patches = [:] }
         let key = PatchKey(id: mark.id, tool: mark.tool, rect: [cropRect.minX, cropRect.minY, cropRect.width, cropRect.height], width: mark.width, style: mark.style)
-        if let cached = patches[key] { return cached }
+        if let cached = patches[mark.id], cached.key == key { return cached.image }
         guard let image = ImageRenderer.filteredPatch(mark, cropRect: cropRect, source: source) else { return nil }
-        if patches.count >= 64 { patches = [:] }
-        patches[key] = image
+        patches[mark.id] = (key, image)
         return image
     }
     fileprivate func picture(_ id: UUID, data: Data) -> CGImage? {
         if let cached = pictures[id], cached.data == data { return cached.image }
         guard let source = CGImageSourceCreateWithData(data as CFData, nil), let image = CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary) else { return nil }
-        if pictures.count >= 64 { pictures = [:] }
         pictures[id] = (data, image)
         return image
     }

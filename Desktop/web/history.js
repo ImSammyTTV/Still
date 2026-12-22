@@ -178,7 +178,8 @@ $('#search').addEventListener('input', () => { similarTo = null; folderMatches =
 let changedTimer, changedWhileHidden = false;
 still.on('library:changed', () => {
   if (document.hidden) { changedWhileHidden = true; return; }
-  clearTimeout(changedTimer); changedTimer = setTimeout(load, 400);
+  // The list keeps its place: it used to jump back to the top each time an open editor saved.
+  clearTimeout(changedTimer); changedTimer = setTimeout(async () => { const at = $('#grid').scrollTop; await load(); $('#grid').scrollTop = at; }, 400);
 });
 document.addEventListener('visibilitychange', () => { if (!document.hidden && changedWhileHidden) { changedWhileHidden = false; load(); } });
 still.on('library:thumb', ({ id, thumb }) => { const image = images.get(id); if (image) image.src = `${still.fileUrl(thumb)}?t=${Date.now()}`; });

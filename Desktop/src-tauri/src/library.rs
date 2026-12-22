@@ -147,13 +147,19 @@ impl Library {
             created: now_ms(), modified: None, width, height, text: String::new(), duration: 0.0, starred: false, description: String::new(),
         };
         let target = self.file(&item);
-        // A move is instant on the same drive; across drives it falls back to a copy, and the source stays until that worked.
-        let written = fs::create_dir_all(self.folder(&item))
-            .and_then(|_| fs::rename(source, &target).or_else(|_| fs::copy(source, &target).map(|_| ())));
-        if let Err(e) = written { let _ = fs::remove_dir_all(self.folder(&item)); return Err(e.to_string()); }
-        let _ = fs::remove_file(source);
+        // A move is instant on the same drive; across drives it falls back to a copy, and the source stays until the
+        // list is saved too, so there is never a moment when a failure could take the only copy.
+        let moved = fs::create_dir_all(self.folder(&item))
+            .and_then(|_| match fs::rename(source, &target) { Ok(()) => Ok(true), Err(_) => fs::copy(source, &target).map(|_| false) });
+        let moved = match moved { Ok(moved) => moved, Err(e) => { let _ = fs::remove_dir_all(self.folder(&item)); return Err(e.to_string()); } };
         self.items.insert(0, item.clone());
-        if let Err(e) = self.save() { self.items.remove(0); let _ = fs::rename(&target, source); let _ = fs::remove_dir_all(self.folder(&item)); return Err(e); }
+        if let Err(e) = self.save() {
+            self.items.remove(0);
+            // Put back where it came from. If even that fails the folder stays, with the recording in it.
+            if !moved || fs::rename(&target, source).is_ok() { let _ = fs::remove_dir_all(self.folder(&item)); }
+            return Err(e);
+        }
+        if !moved { let _ = fs::remove_file(source); }
         let gone = self.prune(item.created);
         self.pruned.extend(gone);
         Ok(item)
@@ -251,7 +257,8 @@ fn rebuild(dir: &Path) -> Vec<Item> {
         let created = entry.metadata().ok().and_then(|m| m.created().or_else(|_| m.modified()).ok())
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis() as i64).unwrap_or_else(now_ms);
         Some(Item { id: entry.file_name().to_string_lossy().to_string(), kind: if ["mp4", "webm"].contains(&ext.as_str()) { "recording".into() } else { "screenshot".into() },
-            title: "Recovered capture".into(), file_name, original_name, created, modified: None, width: 0, height: 0, text: String::new(), duration: 0.0, starred: false, description: String::new() })
+            // Starred, because which ones were isn't known any more: History's time limit would delete the ones to keep.
+            title: "Recovered capture".into(), file_name, original_name, created, modified: None, width: 0, height: 0, text: String::new(), duration: 0.0, starred: true, description: String::new() })
     }).collect();
     items.sort_by(|a, b| b.created.cmp(&a.created));
     items

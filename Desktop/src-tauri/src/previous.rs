@@ -1,7 +1,7 @@
 //! Capture the previous area again. The area is kept whatever `rememberSelection` says: that setting only
 //! decides whether the capture overlay starts with the last selection in place.
 
-use crate::{capture, complete_image, desktop, hide_floating, notify, occupied, setting, start_selection, st, Grab};
+use crate::{capture, claim, complete_image, desktop, give_up_if_stuck, hide_floating, notify, release, setting, start_selection, st, Grab};
 use serde_json::{json, Value};
 use std::time::Duration;
 use tauri::AppHandle;
@@ -9,7 +9,7 @@ use tauri::AppHandle;
 pub fn remember(app: &AppHandle, payload: &Value, grab: &Grab) {
     let (width, height) = grab.image.dimensions();
     let area = json!({ "displayId": grab.id, "x": grab.x, "y": grab.y, "width": width, "height": height, "px": payload["px"] });
-    st(app).settings.lock().unwrap_or_else(std::sync::PoisonError::into_inner).update(&json!({ "previousArea": area }));
+    st(app).settings.lock().unwrap().update(&json!({ "previousArea": area }));
 }
 
 /// The display the area was on. Windows renumbers displays when they change, so a display in the same
@@ -24,17 +24,14 @@ fn find<'a>(area: &Value, grabs: &'a [Grab]) -> Option<&'a Grab> {
 pub fn capture_again(app: &AppHandle) {
     let area = setting(app, "previousArea");
     if !area.is_object() { start_selection(app, "screenshot", 0, false); return; }
-    {
-        let mut s = st(app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if occupied(&s) { drop(s); notify(app, "Still", "Finish the current capture or recording first."); return; }
-        s.busy = true;
-    }
+    let Some(generation) = claim(app) else { notify(app, "Still", "Finish the current capture or recording first."); return };
+    give_up_if_stuck(app, generation);
     hide_floating(app, true);
     let icons = desktop::hide(app);
     std::thread::sleep(Duration::from_millis(120));
     let result = capture::grab_all();
     drop(icons);
-    st(app).session.lock().unwrap_or_else(std::sync::PoisonError::into_inner).busy = false;
+    if !release(app, generation) { return; } // Given up on already.
     hide_floating(app, false);
     let grabs = match result { Ok(g) => g, Err(e) => { notify(app, "Capture failed", &e); return; } };
     let Some(grab) = find(&area, &grabs) else { start_selection(app, "screenshot", 0, false); return };

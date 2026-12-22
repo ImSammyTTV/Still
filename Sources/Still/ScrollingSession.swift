@@ -30,13 +30,15 @@ import StillCore
         dimensions = "\(first.width) × \(first.height)"; frames = 1; running = true
         let panel = SelectionPanel(contentRect: CGRect(x: screen.visibleFrame.midX-245, y: screen.visibleFrame.minY+20, width: 490, height: 112), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.level = .floating; panel.backgroundColor = .clear; panel.isOpaque = false; panel.hasShadow = true; panel.hidesOnDeactivate = false
-        panel.contentView = NSHostingView(rootView: ScrollingHUD(session: self)); panel.orderFrontRegardless(); self.panel = panel
-        let primaryTop = NSScreen.screens[0].frame.maxY
+        // On whichever Space the capture is on (a full-screen app has its own), and its buttons work on the first click
+        // while the app being scrolled is in front.
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]; panel.canHide = false; panel.worksWhenModal = true
+        panel.contentView = FirstClickHostingView(rootView: ScrollingHUD(session: self)); panel.orderFrontRegardless(); self.panel = panel
         let frame = CGRect(x: screen.frame.minX+rect.minX, y: screen.frame.maxY-rect.maxY, width: rect.width, height: rect.height)
         let border = NSPanel(contentRect: frame.insetBy(dx: -2, dy: -2), styleMask: .borderless, backing: .buffered, defer: false)
-        border.isOpaque = false; border.backgroundColor = .clear; border.level = .floating; border.ignoresMouseEvents = true; border.hidesOnDeactivate = false
+        border.isOpaque = false; border.backgroundColor = .clear; border.level = .floating; border.ignoresMouseEvents = true; border.hidesOnDeactivate = false; border.canHide = false
+        border.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         border.contentView = NSHostingView(rootView: Rectangle().stroke(Color.accentColor, lineWidth: 2)); border.orderFrontRegardless(); self.border = border
-        _ = primaryTop
         Task { do { filter = try await ScreenCaptureAPI.filter(screen: screen); beginTimer() } catch { message = error.localizedDescription; running = false } }
     }
     private func beginTimer() { timer?.invalidate(); timer = Timer.scheduledTimer(withTimeInterval: 0.6, repeats: true) { [weak self] _ in Task { @MainActor in await self?.tick() } } }

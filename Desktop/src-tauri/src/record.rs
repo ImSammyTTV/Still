@@ -154,7 +154,8 @@ impl Handle {
         let gone = || self.take_ended().unwrap_or_else(|| Err("The recorder had already stopped.".into()));
         let (tx, rx) = std::sync::mpsc::channel();
         if !self.send(Cmd::Stop(tx)) { return gone(); }
-        match rx.recv_timeout(std::time::Duration::from_secs(30)) {
+        // Long enough for a long recording on a slow or busy disk: a finished video nobody waits for is deleted.
+        match rx.recv_timeout(std::time::Duration::from_secs(300)) {
             Ok(result) => result,
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => gone(),
             Err(_) => Err("The recorder didn’t finish the file.".into()),
@@ -181,6 +182,9 @@ impl Timeline {
         }
     }
     fn paused(&self) -> bool { self.paused_at.is_some() }
+    /// Leaves out time the computer spent asleep, as if it had been paused.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    fn skip(&mut self, away: std::time::Duration) { if !self.paused() { self.paused_total += away; } }
     /// Recorded time so far, in Media Foundation's 100-nanosecond units.
     fn now_hns(&self) -> i64 {
         let end = self.paused_at.unwrap_or_else(std::time::Instant::now);
@@ -746,7 +750,13 @@ mod imp {
         let _ = ready.send(Ok(notes));
         let mut next_tick = Instant::now() + Duration::from_nanos(1_000_000_000 / fps as u64);
         // Anything that fails from here on ends the loop with the reason, so the file can still be finished below.
+        let mut last_turn = Instant::now();
         let failure = loop {
+            // The computer slept: carry on from where the recording was. Writing silence for the whole night in one go
+            // took gigabytes and could crash Still, and the recording with it.
+            let away = last_turn.elapsed();
+            last_turn = Instant::now();
+            if away > Duration::from_secs(5) { timeline.skip(away); sound.clear(); }
             match commands.try_recv() {
                 Ok(Cmd::Pause(on)) => {
                     // The sound up to the pause is already captured: write it all now, so none of it is lost and
@@ -758,7 +768,7 @@ mod imp {
                     drop(writer.take());
                     match open_writer(mf, &options, width, height, &pixels, frame, sound.wanted()) { Ok(w) => writer = Some(w), Err(e) => break e }
                     sound.clear(); sound.written = 0;
-                    timeline = Timeline::new(); frames = 1; dropped = 0; written_until = frame;
+                    timeline = Timeline::new(); frames = 1; dropped = 0; written_until = frame; last_turn = Instant::now();
                 }
                 Ok(Cmd::Stop(reply)) => {
                     let hardware = writer.as_ref().map(|w| w.hardware).unwrap_or(false);
@@ -840,6 +850,18 @@ mod tests {
         assert_eq!(codec_bitrate(10_000_000, true, "high"), 6_000_000);
         assert_eq!(codec_bitrate(500_000, true, "compact"), 400_000);
         assert_eq!(codec_bitrate(8_000_000, true, "bitrate:8000000"), 8_000_000);
+    }
+
+    #[test]
+    fn time_asleep_is_left_out_of_the_recording() {
+        let mut t = Timeline::new();
+        t.start -= std::time::Duration::from_secs(610); // Ten seconds recorded and ten minutes asleep.
+        t.skip(std::time::Duration::from_secs(600));
+        assert!((100_000_000..110_000_000).contains(&t.now_hns()), "{}", t.now_hns());
+        t.pause(true);
+        let paused = t.now_hns();
+        t.skip(std::time::Duration::from_secs(600)); // A pause already leaves it out.
+        assert_eq!(t.now_hns(), paused);
     }
 
     #[test]

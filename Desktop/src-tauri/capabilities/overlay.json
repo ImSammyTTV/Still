@@ -14,6 +14,7 @@
     "allow-overlay-window-mode",
     "allow-overlay-pointer",
     "allow-overlay-ready",
+    "allow-overlay-drawn",
     "allow-overlay-color"
   ]
 }

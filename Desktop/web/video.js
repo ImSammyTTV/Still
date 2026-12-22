@@ -168,9 +168,8 @@ let levelsCache = null;
 async function recordingLevels() {
   if (levelsCache) return levelsCache;
   const data = await (await fetch(video.currentSrc || source)).arrayBuffer();
-  const context = new (window.AudioContext || window.webkitAudioContext)();
-  let sound;
-  try { sound = await context.decodeAudioData(data); } finally { context.close(); }
+  // At 16 kHz, which is plenty for loudness: an hour of sound at its full rate took more than a gigabyte.
+  const sound = await new OfflineAudioContext(1, 1, 16000).decodeAudioData(data);
   const channels = Array.from({ length: sound.numberOfChannels }, (_, c) => sound.getChannelData(c).slice());
   const fromWorker = await new Promise((done) => {
     let worker;
@@ -1090,7 +1089,9 @@ function togglePlay() {
 // Playback stops at Out. timeupdate covers a hidden window, where animation frames don't run.
 function watchPlayback() {
   if (!duration) return; // Still measuring the file, which moves the playhead to the end and back.
-  if (video.currentTime >= trim.end) { pause(); video.currentTime = trim.end; }
+  // Only a playhead past Out is moved back. Moving one that's already there fires timeupdate again, which moved it again,
+  // thousands of times a second for as long as the video sat at its end, and slowed the whole computer.
+  if (video.currentTime >= trim.end) { pause(); if (video.currentTime > trim.end + 0.001 && !video.seeking) video.currentTime = trim.end; }
   else if (!video.paused) { const next = StillTrim.skip(video.currentTime, cuts); if (next !== video.currentTime) video.currentTime = next; }
   const rate = StillTrim.skimAt(video.currentTime, skims);
   if (video.playbackRate !== rate) { video.playbackRate = rate; video.preservesPitch = true; }
@@ -1166,10 +1167,11 @@ async function runExport(title, work) {
 // The file goes across in pieces: Windows reads each message on the thread every window shares, so one message the
 // size of the whole video froze the app until it was through.
 const EXPORT_PIECE = 4 * 1024 * 1024;
-async function save(bytes) {
+async function save(made) {
   setProgress(1); $('#cancel').disabled = true;
-  const data = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
-  for (let at = 0; at < data.length; at += EXPORT_PIECE) await still.raw('video_export_part', data.slice(at, at + EXPORT_PIECE), { 'x-first': at === 0 ? '1' : '0' });
+  // Read piece by piece as well: a long export is bigger than the page can hold in one block, and failed at the very end.
+  const file = made instanceof Blob ? made : new Blob([made]);
+  for (let at = 0; at < file.size; at += EXPORT_PIECE) await still.raw('video_export_part', new Uint8Array(await file.slice(at, at + EXPORT_PIECE).arrayBuffer()), { 'x-first': at === 0 ? '1' : '0' });
   return still.raw('video_export_save', new Uint8Array(0), {});
 }
 
@@ -1276,7 +1278,7 @@ async function recordClip(run, type, plan) {
   }
   if (run.cancelled) return null;
   if (!chunks.length) throw new Error('The web engine’s recorder produced no video.');
-  return new Uint8Array(await new Blob(chunks, { type }).arrayBuffer());
+  return new Blob(chunks, { type });
 }
 
 // Export options, asked each time Export Video is chosen and remembered for next time: a size (the shorter side

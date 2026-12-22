@@ -591,11 +591,10 @@ struct AtPlayhead<Content: View>: View {
                 let progress: @Sendable (Double) -> Void = { [weak self] value in Task { @MainActor in guard let self, value >= 1 || Int(value*100) != Int(self.exportProgress*100) else { return }; self.exportProgress = value } }
                 if gif { try await VideoEngine.gif(prepared, to: temp, fps: Preferences.shared.gifFPS, width: Preferences.shared.gifWidth, progress: progress) }
                 else { try await VideoEngine.export(prepared, to: temp, codec: Preferences.shared.videoCodec, progress: progress) }
-                if FileManager.default.fileExists(atPath: url.path) { _ = try FileManager.default.replaceItemAt(url, withItemAt: temp) }
-                else { try FileManager.default.moveItem(at: temp, to: url) }
+                try await Task.detached(priority: .userInitiated) { try Library.install(temp, at: url, moving: true) }.value
                 library.toast("Exported \(url.lastPathComponent)")
             } catch is CancellationError { try? FileManager.default.removeItem(at: temp) }
-            catch { self.error = error.localizedDescription; try? FileManager.default.removeItem(at: temp) }
+            catch { if !Task.isCancelled { self.error = error.localizedDescription }; try? FileManager.default.removeItem(at: temp) }
             exporting = false; exportTask = nil
         }
     }

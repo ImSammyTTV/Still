@@ -333,7 +333,12 @@ final class EditorModel: ObservableObject {
     func saveProject() {
         let panel = NSSavePanel(); panel.allowedContentTypes = [UTType(exportedAs: "local.sam.still.project", conformingTo: .json)]
         panel.nameFieldStringValue = "\(item?.title ?? "Capture").stillshot"
-        if panel.runModal() == .OK, let url = panel.url { do { try document().write(url); library.toast("Editable project saved") } catch { self.error = error.localizedDescription } }
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let job = renderSnapshot()
+        Task {
+            do { try await Task.detached(priority: .userInitiated) { try job.document().write(url) }.value; library.toast("Editable project saved") }
+            catch { self.error = error.localizedDescription }
+        }
     }
     func transform(orientation: Int32) {
         do { let image = try ImageRenderer.orient(ImageRenderer.render(source, marks: marks), orientation: orientation); snapshot(); source = image; marks = []; selectedID = nil; dirty = true }
@@ -344,14 +349,20 @@ final class EditorModel: ObservableObject {
         catch { self.error = error.localizedDescription }
     }
     func addImage(_ url: URL, at point: CGPoint? = nil) {
-        guard let image = ImageRenderer.load(url) else { error = "This image could not be opened."; return }
-        do {
-            let ratio = min(1, Double(source.width)/Double(image.width)*0.65, Double(source.height)/Double(image.height)*0.65)
-            let w = Double(image.width)*ratio, h = Double(image.height)*ratio
-            let origin = point ?? CGPoint(x: (Double(source.width)-w)/2, y: (Double(source.height)-h)/2)
+        // Read, and encoded for the project, off the main thread: a phone photo takes seconds. It's kept no larger than the
+        // picture it's going on, which is as big as it can be drawn.
+        let across = Double(source.width), down = Double(source.height), side = max(source.width, source.height)
+        Task {
+            let made = await Task.detached(priority: .userInitiated) { () -> (data: Data, width: Double, height: Double)? in
+                guard let image = ImageRenderer.load(url), let data = try? ImageRenderer.data(Library.scaledDown(image, maxSide: side)) else { return nil }
+                return (data, Double(image.width), Double(image.height))
+            }.value
+            guard let made else { error = "This image could not be opened."; return }
+            let ratio = min(1, across/made.width*0.65, down/made.height*0.65), w = made.width*ratio, h = made.height*ratio
+            let origin = point ?? CGPoint(x: (across-w)/2, y: (down-h)/2)
             var mark = Mark(tool: .image, points: [PixelPoint(origin), PixelPoint(x: origin.x+w, y: origin.y+h)])
-            mark.imageData = try ImageRenderer.data(image); commit(mark); tool = .select
-        } catch { self.error = error.localizedDescription }
+            mark.imageData = made.data; commit(mark); tool = .select
+        }
     }
     func chooseImage() {
         let panel = NSOpenPanel(); panel.allowedContentTypes = [.image]
