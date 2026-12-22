@@ -417,7 +417,7 @@ final class SelectionPanel: NSPanel { override var canBecomeKey: Bool { true }; 
         zoomLabel.font = NSFont.monospacedSystemFont(ofSize: 10, weight: .medium); zoomLabel.fontSize = 10
         zoomLabel.foregroundColor = NSColor.white.cgColor; zoomLabel.contentsScale = scale; zoomLabel.alignmentMode = .center
         for layer in [frozen, shade, highlight, border, crossH, crossV, magnifier, zoomBack, zoomLabel, colourBack, colourSwatch, colourLabel, labelBack, label, captureBack, captureLabel] as [CALayer] { layer.actions = Self.noAnimations; root.addSublayer(layer) }
-        captureBack.backgroundColor = NSColor(hex: "6E6E73").cgColor; captureBack.cornerRadius = 16; captureBack.isHidden = true
+        captureBack.backgroundColor = NSColor(hex: "2563FF").cgColor; captureBack.cornerRadius = 16; captureBack.isHidden = true
         captureBack.shadowOpacity = 0.4; captureBack.shadowRadius = 10; captureBack.shadowOffset = CGSize(width: 0, height: 4)
         captureLabel.string = "Capture  ↩"; captureLabel.font = NSFont.systemFont(ofSize: 13, weight: .semibold); captureLabel.fontSize = 13
         captureLabel.foregroundColor = NSColor.white.cgColor; captureLabel.contentsScale = scale; captureLabel.alignmentMode = .center; captureLabel.isHidden = true

@@ -17,7 +17,7 @@ struct PreviewView: View {
                 if let image = library.thumbnail(item) { Image(nsImage: image).resizable().scaledToFit() }
                 if item.isVideo { Image(systemName: "play.circle.fill").font(.system(size: 30)).foregroundStyle(.white).shadow(radius: 4) }
             }.frame(maxWidth: .infinity, maxHeight: .infinity).clipped()
-                .overlay(alignment: .bottom) { Self.signal.frame(height: 2) }
+                .overlay(alignment: .bottom) { Studio.sunset.frame(height: 2) }
                 .contentShape(Rectangle()).onTapGesture(count: 2) { AppController.shared.openItem(item); dismiss() }
                 .onDrag { NSItemProvider(contentsOf: library.url(item)) ?? NSItemProvider() }
             HStack(spacing: 2) {

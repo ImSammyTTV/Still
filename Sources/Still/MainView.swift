@@ -20,8 +20,8 @@ struct MainView: View {
     @State private var shortcuts = Shortcut.load()
     @State private var loginError: String?
     private let categories: [(String, String, Color)] = [
-        ("General", "gearshape.fill", .gray), ("Shortcuts", "command", .gray), ("Floating Preview", "rectangle.bottomthird.inset.filled", .green),
-        ("Wallpaper", "photo.fill", .cyan), ("Screenshots", "camera.fill", .blue), ("Screen Recording", "video.fill", .pink),
+        ("General", "gearshape.fill", .blue), ("Shortcuts", "command", .indigo), ("Floating Preview", "rectangle.bottomthird.inset.filled", .green),
+        ("Wallpaper", "photo.fill", .cyan), ("Screenshots", "camera.fill", .mint), ("Screen Recording", "video.fill", .pink),
         ("Annotate", "pencil.tip", .orange), ("Clipboard", "doc.on.clipboard.fill", .teal), ("AI", "text.viewfinder", .blue), ("Claude", "sparkles", .orange), ("Advanced", "wand.and.stars", .purple)
     ]
     private var selected: String { categories.map(\.0).contains(library.page) || library.page == "About" ? library.page : "General" }
@@ -49,7 +49,7 @@ struct MainView: View {
                 Divider().padding(.horizontal, 10).padding(.vertical, 6)
                 Button { library.page = "About" } label: {
                     HStack(spacing: 9) {
-                        Image(nsImage: Studio.menuBarIcon()).renderingMode(.template).foregroundStyle(.primary)
+                        Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 28, height: 28)
                         VStack(alignment: .leading, spacing: 0) {
                             Text("Still").font(.system(size: 12, weight: .semibold))
                             Text("Version \(Updater.shared.currentVersion)").font(.system(size: 10)).foregroundStyle(.secondary)

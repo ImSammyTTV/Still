@@ -13,17 +13,21 @@ extension Color {
 }
 func defaulted<T>(_ binding: Binding<T?>, _ fallback: T) -> Binding<T> { Binding(get: { binding.wrappedValue ?? fallback }, set: { binding.wrappedValue = $0 }) }
 
-/// Still's palette: space grey and white panels over the window background, with a graphite accent.
+/// Still's palette: clean, faintly blue panels over the window background, with the blue of the logo's screen.
 enum Studio {
-    /// Graphite: a neutral accent that reads well in light and dark mode.
-    static let accent = Color(nsColor: NSColor(name: nil) { $0.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? NSColor(hex: "98989D") : NSColor(hex: "6E6E73") })
-    /// Text and glyphs drawn on `accent`. The accent lightens in dark mode, so its text darkens to keep contrast.
-    static let onAccent = Color(nsColor: NSColor(name: nil) { $0.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? NSColor(hex: "171719") : .white })
+    /// Still blue, a touch lighter in dark mode. The same values as --accent in the Windows and Linux app.
+    static let accent = Color(nsColor: NSColor(name: nil) { $0.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? NSColor(hex: "2E6AFF") : NSColor(hex: "2563FF") })
+    /// Text and glyphs drawn on `accent`: white passes 4.5:1 in both appearances.
+    static let onAccent = Color.white
+    /// The colours under the logo's lifted corner, for one small highlight per window at most.
+    static let sunset = LinearGradient(colors: [Color(hex: "FF3D77"), Color(hex: "FF7A45"), Color(hex: "FFC53D")], startPoint: .leading, endPoint: .trailing)
+    /// A large headline, running from the text colour into Still blue.
+    static let headline = LinearGradient(stops: [.init(color: .primary, location: 0.45), .init(color: accent, location: 1)], startPoint: .leading, endPoint: .trailing)
     /// Corner radii shared with the Windows and Linux app: controls, cards and floating panels.
     enum Radius { static let control: CGFloat = 8; static let card: CGFloat = 12; static let panel: CGFloat = 16 }
     // Slightly translucent, so the window's glass material (see `glass`) shows through.
-    static let paper = Color(nsColor: NSColor(name: nil) { $0.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? NSColor(hex: "1C1C1E").withAlphaComponent(0.3) : NSColor(hex: "F6F6F8").withAlphaComponent(0.35) })
-    static let surface = Color(nsColor: NSColor(name: nil) { $0.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? NSColor(hex: "3A3A3C").withAlphaComponent(0.45) : NSColor(hex: "FFFFFF").withAlphaComponent(0.55) })
+    static let paper = Color(nsColor: NSColor(name: nil) { $0.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? NSColor(hex: "151925").withAlphaComponent(0.4) : NSColor(hex: "EEF4FF").withAlphaComponent(0.55) })
+    static let surface = Color(nsColor: NSColor(name: nil) { $0.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? NSColor(hex: "343E5A").withAlphaComponent(0.45) : NSColor(hex: "FFFFFF").withAlphaComponent(0.66) })
     static let heading = Font.system(size: 26, weight: .semibold)
 
     /// Puts a view on the solid window background. (It used to be see-through glass, but whatever was behind the

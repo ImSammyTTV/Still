@@ -34,7 +34,7 @@ struct SetupView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             HStack { Text("Still.").font(.system(size: 36, weight: .bold)); Spacer(); Text("LET’S GET YOU READY").font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary) }
-            Text("Your first capture starts here.").font(Studio.heading)
+            Text("Your first capture starts here.").font(Studio.heading).foregroundStyle(Studio.headline)
             Text("One screen permission is all you need for screenshots. Camera and microphone access can wait until you use them.").foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {

@@ -1,6 +1,6 @@
 const PAGES = [
-  ['Setup', 'sparkles', '#8e8e93'],
-  ['General', 'settings', '#8e8e93'], ['Shortcuts', 'command', '#5e5ce6'], ['Floating Preview', 'panel-bottom', '#30b0c7'],
+  ['Setup', 'sparkles', '#ff3d77'],
+  ['General', 'settings', '#2478ff'], ['Shortcuts', 'command', '#5e5ce6'], ['Floating Preview', 'panel-bottom', '#30b0c7'],
   ['Screenshots', 'camera', '#34c759'], ['Screen Recording', 'video', '#ff3b30'], ['Annotate', 'pencil', '#ff9f0a'], ['Clipboard', 'copy', '#00c7be'], ['AI', 'scan-text', '#5ac8fa'], ['Claude', 'sparkles', '#d97757'], ['About', 'info', '#0a84ff']
 ];
 const SHORTCUTS = [
@@ -120,7 +120,7 @@ function render() {
 
 const pages = {
   Setup: () => [
-    el('h2', { style: 'font-size:30px;margin:12px 0' }, 'Your first capture starts here.'),
+    el('h2', { class: 'headline', style: 'font-size:30px;margin:12px 0' }, 'Your first capture starts here.'),
     el('p', { class: 'hint' }, 'Start with a screenshot. Camera and microphone setup can wait until you need them.'),
     group('01 · Capture', [
       row('Choose an area, or hold Space to select a window.', el('button', { class: 'btn primary', onclick: () => still.send('capture', 'area') }, 'Try Capture Area'))

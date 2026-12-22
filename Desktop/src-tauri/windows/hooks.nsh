@@ -21,7 +21,13 @@
   DeleteRegKey HKCU "Software\Classes\SystemFileAssociations\${EXT}\shell\StillPin"
 !macroend
 
+; SHCNE_ASSOCCHANGED: Explorer keeps showing an app's old icon (taskbar, Start, desktop) after an update until it's told.
+!macro StillRefreshIcons
+  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
+!macroend
+
 !macro NSIS_HOOK_POSTINSTALL
+  !insertmacro StillRefreshIcons
   !insertmacro StillImageVerbs ".png"
   !insertmacro StillImageVerbs ".jpg"
   !insertmacro StillImageVerbs ".jpeg"

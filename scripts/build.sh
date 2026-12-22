@@ -15,8 +15,10 @@ cp README.md FEATURES.md "$app_path/Contents/Resources/Documentation/"
 cp Resources/MenuBarIcon.png Resources/MenuBarIcon@2x.png "$app_path/Contents/Resources/"
 mkdir -p .build/Still.iconset
 for size in 16 32 128 256 512; do
-  sips -z $size $size Resources/AppIcon.png --out .build/Still.iconset/icon_${size}x${size}.png >/dev/null
-  sips -z $((size*2)) $((size*2)) Resources/AppIcon.png --out .build/Still.iconset/icon_${size}x${size}@2x.png >/dev/null
+  # The bolder drawing for lists and small Dock sizes. Both come from scripts/make_icons.py.
+  art=Resources/AppIcon.png; if [ "$size" -le 32 ]; then art=Resources/AppIconSmall.png; fi
+  sips -z $size $size "$art" --out .build/Still.iconset/icon_${size}x${size}.png >/dev/null
+  sips -z $((size*2)) $((size*2)) "$art" --out .build/Still.iconset/icon_${size}x${size}@2x.png >/dev/null
 done
 iconutil -c icns .build/Still.iconset -o "$app_path/Contents/Resources/Still.icns"
 sign_identity="${STILL_SIGN_IDENTITY:-}"

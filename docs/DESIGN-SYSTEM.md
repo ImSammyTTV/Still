@@ -1,6 +1,6 @@
 # Still design system
 
-Still is one product on two surfaces: a native Mac app (Swift) and a Tauri app for Windows and Linux (`Desktop/web`). They share one visual language: a neutral graphite palette, soft grouped surfaces, system type, line icons, and a white tile carrying the capture-frame mark with its folded corner (`assets/brand/mark.svg`). This document is the reference for that language. The brand itself (name, mark, voice) is in [BRAND.md](BRAND.md).
+Still is one product on two surfaces: a native Mac app (Swift) and a Tauri app for Windows and Linux (`Desktop/web`). They share one visual language: clean, faintly blue surfaces with one vivid blue, soft grouped cards, system type, line icons, and the logo: a blue screen whose lifted corner shows a sunset underneath (`assets/brand/icon.svg`). This document is the reference for that language. The brand itself (name, mark, voice) is in [BRAND.md](BRAND.md).
 
 Tokens live in two places and must stay in step:
 
@@ -13,10 +13,10 @@ Tokens live in two places and must stay in step:
 
 ## Principles
 
-1. **The capture is the hero.** Chrome is quiet and neutral so screenshots and recordings carry the colour. The accent is graphite, never a brand hue competing with the content.
-2. **One primary action per surface.** A single filled graphite control marks the main action (Copy, Save, Record). Everything else is a soft surface button.
+1. **The capture is the hero.** Colour is for what you can press, what is selected and the logo. Everything around a picture stays calm, so the picture is the most colourful thing on screen.
+2. **One primary action per surface.** A single filled blue control marks the main action (Copy, Save, Record). Everything else is a soft surface button.
 3. **Same words everywhere.** Capture History, Floating Preview, Capture Bar, Annotate. The Mac app and the Windows/Linux app use the same names for the same things.
-4. **Both appearances, equally.** Light mode is cool white and grey; dark mode is space grey. Every colour is a token with a value in each appearance, and contrast is checked in both.
+4. **Both appearances, equally.** Light mode is white with a hint of blue; dark mode is midnight blue. Every colour is a token with a value in each appearance, and contrast is checked in both.
 5. **Respect the system.** System font, native materials (under-window material on Mac, Acrylic on Windows), reduced motion and reduced transparency, visible focus rings on every control.
 
 ## Colour
@@ -25,8 +25,12 @@ Tokens live in two places and must stay in step:
 
 | Token | Light | Dark | Use |
 | :--- | :--- | :--- | :--- |
-| `--accent` / `Studio.accent` | `#707075` (Mac `#6E6E73`) | `#98989D` | The primary action, the selected segment, the active sidebar row, focus rings |
-| `--accent-text` / `Studio.onAccent` | `#FFFFFF` | `#171719` | Text and glyphs on the accent. Never write `#fff` on an accent background: the accent lightens in dark mode and its text must darken |
+| `--accent` / `Studio.accent` | `#2563FF` | `#2E6AFF` | The primary action, the selected segment, the active sidebar row, switches, focus rings |
+| `--accent-text` / `Studio.onAccent` | `#FFFFFF` | same | Text and glyphs on the accent. At least 4.5:1, which `design-tokens.test.js` checks |
+| `--accent-fill` | `#2E6AFF` to `#1B54F0` | same | The fill of main buttons and the Capture Bar's selected mode |
+| `--brand` | `#2BD0FF`, `#2478FF`, `#5A2CF2` | same | The logo's screen: progress bars and the mark on the Capture Bar. Not behind text |
+| `--sunset` / `Studio.sunset` | `#FF3D77`, `#FF7A45`, `#FFC53D` | same | What's under the lifted corner: one small highlight per window at most, such as the line in the Floating Preview. Not behind text |
+| `--headline-end` / `Studio.headline` | text into `#2563FF` | text into `#5C9BFF` | Large headlines (22px and up) run from the text colour into this |
 | `--red` | `#FF453A` | same | Recording, destructive and error states |
 | `--yellow` | `#FFD60A` | same | Paused recording |
 | `--selection` | `#0A84FF` | same | Functional only: selection handles, crop frames and window outlines drawn over a screenshot. Never used for chrome |
@@ -35,15 +39,15 @@ Tokens live in two places and must stay in step:
 
 | Token | Light | Dark | Use |
 | :--- | :--- | :--- | :--- |
-| `--bg` | `#F5F5F7` | `#1C1C1E` | Window background |
-| `--bg-elevated` | `#FFFFFF` | `#2C2C2E` | Cards, grouped lists, menus, fields |
-| `--sidebar` | `#EFEFF2` | `#232325` | Settings and library sidebars |
-| `--surface` | black 4.5% | white 6% | Hover fills, segmented control track |
-| `--surface-strong` | black 8% | white 11% | Default button fill, key caps |
-| `--border` | black 10% | white 10% | Hairlines and card borders |
-| `--canvas` | `#E7E7EB` | `#111113` | Behind images: editor stage, thumbnails |
-| `--text` | `#1D1D1F` | `#F5F5F7` | Body text |
-| `--text-2` | text at 68% | text at 68% | Secondary text, hints, placeholders. Passes 4.5:1 on every surface above |
+| `--bg` | `#F4F7FE` | `#151925` | Window background |
+| `--bg-elevated` | `#FFFFFF` | `#232939` | Cards, grouped lists, menus, fields |
+| `--sidebar` | `#E8EFFD` | `#1A2030` | Settings and library sidebars |
+| `--surface` | blue 5.5% | pale blue 7.5% | Hover fills, segmented control track |
+| `--surface-strong` | blue 10% | pale blue 14% | Default button fill, key caps |
+| `--border` | blue 13% | pale blue 14% | Hairlines and card borders |
+| `--canvas` | `#E1E8F7` | `#0C0F18` | Behind images: editor stage, thumbnails |
+| `--text` | `#131A2C` | `#F5F5F7` | Body text |
+| `--text-2` | text at 70% | text at 68% | Secondary text, hints, placeholders. Passes 4.5:1 on every surface above |
 | `--text-3` | text at 45% | text at 42% | Decorative only (glyphs, dividers). Not for readable text |
 
 On Windows, Settings, History and the editor sit on Acrylic: `body.win32.glass` turns `--bg`, `--sidebar` and `--bg-elevated` translucent, and `prefers-reduced-transparency` turns them solid again. On Mac, `Studio.paper` and `Studio.surface` are translucent for the same reason.
@@ -54,18 +58,18 @@ The Capture Bar, the recording HUD, the Floating Preview card, toasts and overla
 
 | Token | Value | Use |
 | :--- | :--- | :--- |
-| `--chrome` | `#1E1E20` | Floating Preview card |
-| `--chrome-deep` | `#111113` | Behind the preview image |
-| `--hud` | `rgba(30,30,32,.92)` | Capture Bar, HUD, toasts, badges on thumbnails |
+| `--chrome` | `#191D2A` | Floating Preview card |
+| `--chrome-deep` | `#0D1019` | Behind the preview image |
+| `--hud` | `rgba(23,27,40,.93)` | Capture Bar, HUD, toasts, badges on thumbnails |
 | `--chrome-surface` / `--chrome-surface-strong` | white 10% / 16% | Hover and secondary buttons on chrome |
 | `--chrome-border` | white 12% | Hairline around chrome |
 | `--on-chrome` / `--on-chrome-2` | `#F5F5F7` / 65% | Text on chrome, secondary text and placeholders on chrome |
 
-A selected segment on chrome still uses `--accent` with `--accent-text`: a dark text pill on light graphite in dark mode, and white on graphite in light mode.
+A selected segment on chrome uses `--accent-fill` with `--accent-text`: white on blue in both appearances.
 
 ### Category tiles
 
-Settings categories use the system's category colours behind a white glyph, the way System Settings does. They are data in `settings.js`, not theme tokens: Setup and General `#8E8E93`, Shortcuts `#5E5CE6`, Floating Preview `#30B0C7`, Screenshots `#34C759`, Recording `#FF3B30`, Annotate `#FF9F0A`, Clipboard `#00C7BE`, AI `#5AC8FA`, About `#0A84FF`.
+Settings categories use the system's category colours behind a white glyph, the way System Settings does. They are data in `settings.js`, not theme tokens: Setup `#FF3D77`, General `#2478FF`, Shortcuts `#5E5CE6`, Floating Preview `#30B0C7`, Screenshots `#34C759`, Recording `#FF3B30`, Annotate `#FF9F0A`, Clipboard `#00C7BE`, AI `#5AC8FA`, About `#0A84FF`.
 
 ### Content palettes
 
@@ -124,7 +128,7 @@ Icons are Lucide at 16px with a 1.8 stroke on the desktop app. Settings tiles us
 ## States and accessibility
 
 - Every control has a visible focus ring: 2px accent (desktop), offset 2 to 3px.
-- Text contrast is at least 4.5:1 in both appearances; icons on the accent at least 3:1. The dark accent is paired with dark text for this reason.
+- Text contrast is at least 4.5:1 in both appearances; icons on the accent at least 3:1.
 - Icon-only buttons carry a `title`, which `refreshIcons()` copies to `aria-label`. Active sidebar rows set `aria-current="page"`.
 - Hover-revealed actions (card tools) also show on `focus-within` and on touch screens (`hover: none`).
 - `prefers-reduced-motion` removes animations and transitions. `prefers-reduced-transparency` makes glass surfaces solid.

@@ -1,20 +1,23 @@
 <p align="center">
-  <img src="assets/brand/icon.png" width="100" height="100" alt="Still — a captured screen with a lifted corner">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/readme/hero-dark.png">
+    <img src="assets/readme/hero-light.png" width="100%" alt="Still. A screenshot is only the beginning. Capture it, make your point, keep moving. A screenshot open in Still's editor with an arrow and numbered steps, the floating preview and the recording controls.">
+  </picture>
 </p>
 
 <h1 align="center">Still</h1>
-<p align="center"><strong>A screenshot is only the beginning.</strong><br>Capture a moment, make your point, and keep moving.</p>
+<p align="center"><strong>Screenshots and screen recordings you'll actually want to share.</strong><br>Free and open source, on Mac, Windows and Linux.</p>
 
 <p align="center">
-  <a href="https://github.com/ImSammyTTV/Still/releases/latest"><img src="https://img.shields.io/badge/Download%20for%20Mac-macOS%2015%2B-1d1d1f?style=for-the-badge&logo=apple&logoColor=white" alt="Download for Mac"></a>
-  <a href="https://github.com/ImSammyTTV/Still/releases/latest"><img src="https://img.shields.io/badge/Download%20for%20Windows-x64%20%2F%20ARM64-1d1d1f?style=for-the-badge&logo=windows&logoColor=white" alt="Download for Windows"></a>
-  <a href="https://github.com/ImSammyTTV/Still/releases/latest"><img src="https://img.shields.io/badge/Download%20for%20Linux-AppImage%20%2F%20deb%20%2F%20rpm-1d1d1f?style=for-the-badge&logo=linux&logoColor=white" alt="Download for Linux"></a>
+  <a href="https://github.com/ImSammyTTV/Still/releases/latest"><img src="assets/readme/download-mac.png" width="220" alt="Download for Mac"></a>
+  <a href="https://github.com/ImSammyTTV/Still/releases/latest"><img src="assets/readme/download-windows.png" width="220" alt="Download for Windows"></a>
+  <a href="https://github.com/ImSammyTTV/Still/releases/latest"><img src="assets/readme/download-linux.png" width="220" alt="Download for Linux"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/ImSammyTTV/Still/releases/latest"><img src="https://img.shields.io/github/v/release/ImSammyTTV/Still?style=flat-square&color=6e6e73&label=latest" alt="Latest release"></a>
-  <a href="https://github.com/ImSammyTTV/Still/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/ImSammyTTV/Still/ci.yml?branch=main&style=flat-square&label=checks" alt="Build and test status"></a>
-  <img src="https://img.shields.io/badge/free%20%26%20open%20source-MIT-6e6e73?style=flat-square" alt="Free and open source, MIT licence">
+  <a href="https://github.com/ImSammyTTV/Still/releases/latest"><img src="https://img.shields.io/github/v/release/ImSammyTTV/Still?style=flat-square&color=2563ff&labelColor=131a2c&label=latest" alt="Latest release"></a>
+  <a href="https://github.com/ImSammyTTV/Still/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/ImSammyTTV/Still/ci.yml?branch=main&style=flat-square&labelColor=131a2c&label=checks" alt="Build and test status"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-ff4f6e?style=flat-square&labelColor=131a2c" alt="MIT licence"></a>
 </p>
 
 <p align="center">
@@ -26,62 +29,34 @@
   <a href="#privacy">Privacy</a>
 </p>
 
-<picture>
-  <source media="(prefers-reduced-motion: reduce)" srcset="assets/readme/capture-workflow.png">
-  <img src="assets/readme/capture-workflow.gif" width="100%" alt="An animated illustration of selecting a screen area, adding an arrow, and copying the finished capture">
-</picture>
-
 Still sits quietly in your menu bar or system tray. Press a shortcut, grab what you need, mark it up, and it's already
 on your clipboard.
+
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="assets/readme/motion.png">
+  <img src="assets/readme/motion.webp" width="100%" alt="An area of the screen is selected, an arrow is drawn on it, and the finished picture is copied, ready to paste">
+</picture>
 
 <a id="what-you-can-do"></a>
 ## What you can do
 
-<table>
-<tr>
-<td width="33%" valign="top">
+<p align="center">
+  <img src="assets/readme/tile-capture.png" width="49%" alt="Grab exactly what you need: an area, a window, the whole screen, or a page that scrolls">
+  <img src="assets/readme/tile-markup.png" width="49%" alt="Make your point: arrows, text, steps, highlights and a magnifier">
+  <img src="assets/readme/tile-private.png" width="49%" alt="Hide the private bits: redact or blur by hand, or let Still find them for you">
+  <img src="assets/readme/tile-record.png" width="49%" alt="Record, then polish: sound, camera, zooms and captions, saved as a video or GIF">
+  <img src="assets/readme/tile-backdrop.png" width="49%" alt="Give it a backdrop: backgrounds, padding, corners and shadows">
+  <img src="assets/readme/tile-preview.png" width="49%" alt="It's already on your clipboard: a small preview waits in the corner to paste, drag, save or pin">
+  <img src="assets/readme/tile-text.png" width="49%" alt="Copy text from any picture: read on your own computer, nothing is sent">
+  <img src="assets/readme/tile-history.png" width="49%" alt="Find it again later: everything you capture, searchable, for as long as you like">
+</p>
 
-### 📸 Capture
-- An area, a window or the whole screen
-- A long page with scrolling capture
-- A timer, so menus can be open
-- Exact sizes and aspect ratios
-- Text from any picture, on your computer
+**There's more:**
 
-</td>
-<td width="33%" valign="top">
-
-### ✏️ Make it clear
-- Arrows, text, shapes and numbered steps
-- Highlight, spotlight and magnify
-- Redact or blur private details, or let Still find them
-- Backgrounds, padding, corners and shadows
-- Your own text or logo as a watermark
-
-</td>
-<td width="33%" valign="top">
-
-### 🚀 Keep moving
-- Copied to your clipboard straight away
-- A floating preview with quick actions
-- Pin captures above your other windows
-- History of everything you've captured
-- **Save for Size:** a square, a width and a file size limit
-
-</td>
-</tr>
-<tr>
-<td colspan="3" valign="top">
-
-### 🎬 Record and edit video
-Record your screen with sound and your camera, then trim, cut, speed up the slow parts, zoom in, add text, blur
-and music, and export a video or GIF.
-
-</td>
-</tr>
-</table>
-
-**Also included:** clipboard history, captions from what's said in a recording, and image actions in the right-click menu.
+- **Capture:** a timer so menus can be open, exact sizes and aspect ratios, and the same area again with one shortcut.
+- **Edit video:** trim, cut, speed up the slow parts, zoom in, add text, blur and music.
+- **Share:** Save for Size makes a square, a set width or a file under a size limit. Pin captures above your other windows.
+- **Extras:** your own watermark, clipboard history, and image actions in the right-click menu.
 
 > [!NOTE]
 > A few features depend on your system. [FEATURES.md](FEATURES.md) lists what works where.
@@ -89,19 +64,19 @@ and music, and export a video or GIF.
 <a id="install"></a>
 ## Install
 
-**[Open the latest release →](https://github.com/ImSammyTTV/Still/releases/latest)** and pick the file for your computer:
+**[Open the latest release](https://github.com/ImSammyTTV/Still/releases/latest)** and pick the file for your computer:
 
 | Your computer | Download this |
 | :--- | :--- |
-| 🍎 **Mac** (macOS 15 or later, Apple silicon or Intel) | `Still-…-mac-universal.zip` |
-| 🪟 **Windows** (most PCs) | `Still_…_x64-setup.exe` |
-| 🪟 **Windows** on an ARM PC | `Still_…_arm64-setup.exe` |
-| 🐧 **Linux** | `.AppImage` (any distro), `.deb` (Ubuntu, Debian) or `.rpm` (Fedora) |
+| **Mac** (macOS 15 or later, Apple silicon or Intel) | `Still-…-mac-universal.zip` |
+| **Windows** (most PCs) | `Still_…_x64-setup.exe` |
+| **Windows** on an ARM PC | `Still_…_arm64-setup.exe` |
+| **Linux** | `.AppImage` (any distro), `.deb` (Ubuntu, Debian) or `.rpm` (Fedora) |
 
 Still updates itself, so you only need to do this once.
 
 <details>
-<summary><strong>🍎 Mac: step by step</strong></summary>
+<summary><strong>Mac: step by step</strong></summary>
 
 1. Open the ZIP and drag **Still** into **Applications**.
 2. Open Still. It appears in the menu bar, not the Dock.
@@ -120,7 +95,7 @@ sh install-still.sh
 </details>
 
 <details>
-<summary><strong>🪟 Windows: step by step</strong></summary>
+<summary><strong>Windows: step by step</strong></summary>
 
 1. Run the setup file you downloaded.
 2. Windows may show **"Windows protected your PC"**, because Still isn't code-signed. Choose **More info**, then
@@ -132,7 +107,7 @@ A portable `.exe` that needs no installing is in every release too.
 </details>
 
 <details>
-<summary><strong>🐧 Linux: step by step</strong></summary>
+<summary><strong>Linux: step by step</strong></summary>
 
 - **AppImage:** right-click the file → Properties → allow running as a program, then open it.
 - **Ubuntu / Debian:** open the `.deb` file to install it.
@@ -158,14 +133,14 @@ Saved files go to **Documents/Still** unless you choose another folder in Settin
 <a id="shortcuts"></a>
 ## Shortcuts
 
-| Action | 🍎 Mac | 🪟 Windows / 🐧 Linux |
+| Action | Mac | Windows / Linux |
 | :--- | :---: | :---: |
 | Capture an area | `⇧⌘4` | `Ctrl Shift 4` |
 | Open the Capture Bar | `⌃⇧⌘S` | `Ctrl Shift 5` |
 | Capture a window | `⌃⇧⌘4` | `Ctrl Alt Shift 4` |
 | Capture the whole screen | `⌃⇧⌘5` | `Ctrl Shift 3` |
 | Start / stop recording | `⌃⇧⌘6` | `Ctrl Shift 6` |
-| Clipboard history | `⇧⌘V` | — |
+| Clipboard history | `⇧⌘V` | `Ctrl Shift V` |
 
 **While selecting:** hold **Space** for a window · **Enter** captures · **Esc** cancels · arrow keys nudge (hold
 **Shift** for bigger steps) · scroll to zoom the magnifier · **T** sets a timer.
@@ -199,9 +174,9 @@ Your History lives here, separate from the pictures you save to **Documents/Stil
 
 | | |
 | :--- | :--- |
-| 🍎 Mac | `~/Library/Application Support/Still` |
-| 🪟 Windows | `%AppData%\app.still.desktop` |
-| 🐧 Linux | `~/.local/share/app.still.desktop` |
+| Mac | `~/Library/Application Support/Still` |
+| Windows | `%AppData%\app.still.desktop` |
+| Linux | `~/.local/share/app.still.desktop` |
 
 </details>
 
@@ -219,7 +194,7 @@ you expected and what happened.
 <a id="privacy"></a>
 ## Privacy
 
-🔒 Your screenshots and recordings stay on your computer. Still goes online only to check for updates, and, if you use
+**Your screenshots and recordings stay on your computer.** Still goes online only to check for updates, and, if you use
 Describe Image or Captions from Speech with your own key, to send that one picture or that recording's sound to the AI
 service you chose.
 
@@ -227,7 +202,7 @@ Every download is built from this repository's public source code by its
 [release workflow](.github/workflows/release.yml), and each release lists the files' checksums in `SHA256SUMS`.
 
 <details>
-<summary><strong>🛠️ For developers</strong></summary>
+<summary><strong>For developers</strong></summary>
 
 **Mac app** (Swift, needs Xcode with the macOS 15 SDK):
 
@@ -249,8 +224,8 @@ npm start
 ```
 
 Design notes: [docs/DESIGN-SYSTEM.md](docs/DESIGN-SYSTEM.md) and [docs/BRAND.md](docs/BRAND.md). Releases are published
-through **Actions → Release → Run workflow** with a version such as `v1.2.60`. The README animation is made by
-`scripts/readme-artwork.py`.
+through **Actions → Release → Run workflow** with a version such as `v1.2.60`. The logo is drawn by
+`scripts/make_icons.py`, and the pictures on this page by `scripts/readme_artwork.py`.
 
 </details>
 
