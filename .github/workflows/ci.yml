@@ -25,15 +25,12 @@ jobs:
         # This runner's default is Xcode 16, which can't build Still.
         run: sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)" && xcodebuild -version
       - name: Build and test native components
-        continue-on-error: true
         run: swift test
       - name: Build universal application
-        continue-on-error: true
         env:
           STILL_SIGN_IDENTITY: '-'
         run: ./scripts/build.sh "$RUNNER_TEMP/Still.app"
       - name: Check both architectures
-        continue-on-error: true
         run: lipo -archs "$RUNNER_TEMP/Still.app/Contents/MacOS/Still" | grep -q "x86_64 arm64\|arm64 x86_64"
   desktop:
     runs-on: ubuntu-24.04
