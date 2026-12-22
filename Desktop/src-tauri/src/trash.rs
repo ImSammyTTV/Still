@@ -12,11 +12,13 @@ pub fn file_name(title: &str, ext: &str) -> String {
 #[cfg(windows)]
 pub fn move_to_trash(file: &Path) -> Result<(), String> {
     use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::UI::Shell::{SHFileOperationW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FO_DELETE, SHFILEOPSTRUCTW};
+    use windows_sys::Win32::UI::Shell::{SHFileOperationW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FOF_WANTNUKEWARNING, FO_DELETE, SHFILEOPSTRUCTW};
     // The list of paths ends with two nulls.
     let mut from: Vec<u16> = file.as_os_str().encode_wide().collect(); from.push(0); from.push(0);
     let mut op: SHFILEOPSTRUCTW = unsafe { std::mem::zeroed() };
-    op.wFunc = FO_DELETE; op.pFrom = from.as_ptr(); op.fFlags = (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT) as u16;
+    // FOF_WANTNUKEWARNING: something the Recycle Bin can't take, such as a very long recording, is asked about first
+    // rather than deleted for good without a word.
+    op.wFunc = FO_DELETE; op.pFrom = from.as_ptr(); op.fFlags = (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT | FOF_WANTNUKEWARNING) as u16;
     let code = unsafe { SHFileOperationW(&mut op) };
     if code == 0 && op.fAnyOperationsAborted == 0 { Ok(()) } else { Err(format!("Windows couldn’t move it to the Recycle Bin ({code}).")) }
 }

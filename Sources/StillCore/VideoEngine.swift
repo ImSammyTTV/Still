@@ -80,10 +80,16 @@ public enum VideoEngine {
         let opens = (settings.opening ?? "none") != "none" && fade > 0, closes = (settings.closing ?? "none") != "none" && fade > 0
         let openUntil = opens ? min(finished, VideoTimeline.outputTime(at: firstKept + fade, kept: kept)/speed) : 0
         let closeFrom = closes ? max(openUntil, VideoTimeline.outputTime(at: lastKept - fade, kept: kept)/speed) : finished
+        // Each fade runs between two rounded moments, never from one for a rounded length: that could end a tick after the
+        // next begins, and overlapping fades crash.
+        let fadeSound = { (input: AVMutableAudioMixInputParameters, from: Double, to: Double, start: Float, end: Float) in
+            let a = cm(from), b = cm(to)
+            if b > a { input.setVolumeRamp(fromStartVolume: start, toEndVolume: end, timeRange: CMTimeRange(start: a, end: b)) }
+        }
         for input in mixInputs {
             let full: Float = settings.muted ? 0 : 1
-            if opens && openUntil > 0 { input.setVolumeRamp(fromStartVolume: 0, toEndVolume: full, timeRange: CMTimeRange(start: .zero, duration: cm(openUntil))) }
-            if closes && finished > closeFrom { input.setVolumeRamp(fromStartVolume: full, toEndVolume: 0, timeRange: CMTimeRange(start: cm(closeFrom), duration: cm(finished - closeFrom))) }
+            if opens && openUntil > 0 { fadeSound(input, 0, openUntil, 0, full) }
+            if closes && finished > closeFrom { fadeSound(input, closeFrom, finished, full, 0) }
         }
         // While fast-forwarding the voice drops to a murmur, so it's there without chattering. Kept clear of the fades.
         if !settings.muted {
@@ -91,7 +97,7 @@ public enum VideoEngine {
             for k in kept where (k.rate ?? 1) > 1.001 {
                 let a = max(from, VideoTimeline.outputTime(at: k.start, kept: kept)/speed), b = min(to, a + k.played/speed)
                 guard b - a > 0.05 else { continue }
-                for input in mixInputs { input.setVolumeRamp(fromStartVolume: 0.35, toEndVolume: 0.35, timeRange: CMTimeRange(start: cm(a), duration: cm(b-a))); if b < to - 0.001 { input.setVolume(1, at: cm(b)) } }
+                for input in mixInputs { fadeSound(input, a, b, 0.35, 0.35); if b < to - 0.001 { input.setVolume(1, at: cm(b)) } }
             }
         }
         // Background music: looped to the finished length at its own speed, dipping while someone speaks.
@@ -111,7 +117,7 @@ public enum VideoEngine {
                 let levels = musicLevels(volume: volume, speech: speech, fadeIn: openUntil, fadeOut: closeFrom, finished: finished)
                 input.setVolume(Float(levels.first?.level ?? volume), at: .zero)
                 for (a, b) in zip(levels, levels.dropFirst()) where b.time - a.time > 0.001 {
-                    input.setVolumeRamp(fromStartVolume: Float(a.level), toEndVolume: Float(b.level), timeRange: CMTimeRange(start: cm(a.time), duration: cm(b.time - a.time)))
+                    fadeSound(input, a.time, b.time, Float(a.level), Float(b.level))
                 }
                 mixInputs.append(input)
             }
@@ -295,17 +301,22 @@ public final class CaptureVideoCompositor: NSObject, AVVideoCompositing, @unchec
     #endif
     public var sourcePixelBufferAttributes: PixelAttributes? { [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA] }
     public var requiredPixelBufferAttributesForRenderContext: PixelAttributes { [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA, kCVPixelBufferMetalCompatibilityKey as String: true] }
-    private let queue = DispatchQueue(label: "local.sam.Still.video-compositor", qos: .userInitiated)
+    private let queue = DispatchQueue(label: "local.sam.Still.video-compositor", qos: .userInitiated, autoreleaseFrequency: .workItem)
     private let ci = CIContext(options: [.cacheIntermediates: false])
     private var renderContext: AVVideoCompositionRenderContext?
-    private var cancelled = false
+    /// Goes up each time AVFoundation calls off the frames it has asked for, so those still waiting are skipped. Kept
+    /// under its own lock: asked through `queue` it was only heard once they had all been drawn.
+    private let generationLock = NSLock()
+    private var generation = 0
+    private var currentGeneration: Int { generationLock.lock(); defer { generationLock.unlock() }; return generation }
     private var textImages: [String: CIImage] = [:]
     private lazy var cursorImage = makeCursor()
-    public func renderContextChanged(_ newRenderContext: AVVideoCompositionRenderContext) { queue.sync { renderContext = newRenderContext; cancelled = false } }
-    public func cancelAllPendingVideoCompositionRequests() { queue.sync { cancelled = true }; queue.async { self.cancelled = false } }
+    public func renderContextChanged(_ newRenderContext: AVVideoCompositionRenderContext) { queue.sync { renderContext = newRenderContext } }
+    public func cancelAllPendingVideoCompositionRequests() { generationLock.lock(); generation += 1; generationLock.unlock() }
     public func startRequest(_ request: AVAsynchronousVideoCompositionRequest) {
+        let asked = currentGeneration
         queue.async {
-            guard !self.cancelled else { request.finishCancelledRequest(); return }
+            guard self.currentGeneration == asked else { request.finishCancelledRequest(); return }
             guard let instruction = request.videoCompositionInstruction as? CaptureVideoInstruction,
                   let source = request.sourceFrame(byTrackID: instruction.screenID), let output = self.renderContext?.newPixelBuffer() else { request.finish(with: VideoError.export); return }
             let image = self.frame(source: source, camera: instruction.cameraID.flatMap { request.sourceFrame(byTrackID: $0) }, time: VideoTimeline.sourceTime(at: request.compositionTime.seconds*instruction.speed, kept: instruction.kept), instruction: instruction)

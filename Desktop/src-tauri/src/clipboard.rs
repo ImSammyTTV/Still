@@ -102,6 +102,11 @@ static FILES: Mutex<()> = Mutex::new(());
 /// what Still puts back is taken as seen rather than remembered again as a new copy.
 struct Io { board: Option<arboard::Clipboard>, watch: Watch }
 static IO: Mutex<Option<Io>> = Mutex::new(None);
+/// Held whenever any part of Still has the system clipboard open. Windows lets a second thread of the same app open it
+/// too, which quietly takes it from the first: a screenshot being copied while History looked at the clipboard was lost
+/// ("Thread does not have a clipboard open"). Taken after IO, never before it.
+static OPEN: Mutex<()> = Mutex::new(());
+pub fn hold() -> std::sync::MutexGuard<'static, ()> { OPEN.lock().unwrap() }
 /// The window that was in front when the picker opened, to paste into (Windows).
 #[cfg(windows)]
 static PREVIOUS: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
@@ -269,23 +274,30 @@ use unix::Watch;
 
 /// Windows counts every change to the clipboard, so a look costs nothing until something new is copied.
 #[cfg(windows)]
-struct Watch { last: Option<u32> }
+struct Watch { last: Option<u32>, tries: u8 }
 #[cfg(windows)]
 impl Watch {
-    fn new() -> Self { Watch { last: None } }
+    fn new() -> Self { Watch { last: None, tries: 0 } }
     fn changed(&mut self, board: &mut arboard::Clipboard) -> Option<Content> {
         let now = clipboard_win::seq_num().map(|n| n.get());
         if now == self.last { return None; }
-        let first = self.last.is_none();
+        let _mine = hold();
+        let before = self.last;
         self.last = now;
-        if first || marked_private() { return None; }
+        if before.is_none() || marked_private() { self.tries = 0; return None; }
+        let found = Self::read(board);
+        // Another app may have had it open: looked at again next time, for a few seconds, rather than never remembered.
+        if found.is_none() && self.tries < 6 { self.tries += 1; self.last = before; } else { self.tries = 0; }
+        found
+    }
+    fn read(board: &mut arboard::Clipboard) -> Option<Content> {
         if let Ok(files) = board.get().file_list() {
             if !files.is_empty() { return Some(Content::Files(files.iter().map(|f| f.to_string_lossy().into_owned()).collect())); }
         }
         if let Ok(text) = board.get_text() { return Some(Content::Text(text)); }
         board.get_image().ok().map(|image| Content::Image { width: image.width as u32, height: image.height as u32, rgba: image.bytes.into_owned() })
     }
-    fn reset(&mut self, _board: &mut arboard::Clipboard) { self.last = clipboard_win::seq_num().map(|n| n.get()); }
+    fn reset(&mut self, _board: &mut arboard::Clipboard) { self.last = clipboard_win::seq_num().map(|n| n.get()); self.tries = 0; }
 }
 
 /// Whether the app that copied asked clipboard managers not to keep it, as password managers do: Windows' formats
@@ -338,9 +350,10 @@ fn restore(app: &AppHandle, id: &str) -> Result<(), String> {
             ("image", Some(picture)) => crate::copy_image(app, picture)?,
             ("files", _) => {
                 let files: Vec<PathBuf> = item.files.clone().unwrap_or_default().into_iter().map(PathBuf::from).collect();
+                let _mine = hold();
                 board.set().file_list(&files).map_err(|e| e.to_string())?;
             }
-            _ => board.set_text(item.text.clone().unwrap_or_default()).map_err(|e| e.to_string())?,
+            _ => { let _mine = hold(); board.set_text(item.text.clone().unwrap_or_default()).map_err(|e| e.to_string())? }
         }
         // What was just put back isn't a new copy.
         watch.reset(board);
@@ -388,7 +401,7 @@ pub fn open_picker(app: &AppHandle) {
         let _ = win.set_size(tauri::LogicalSize::new(w, h));
     }
     let _ = win.show();
-    crate::take_focus(&win);
+    let _ = win.set_focus();
 }
 
 // ---- Commands ------------------------------------------------------------------------------------

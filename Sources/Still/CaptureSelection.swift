@@ -6,7 +6,11 @@ import StillCore
 enum SelectionPurpose { case screenshot, text, scroll, recording }
 @MainActor enum ScreenCaptureAPI {
     static func filter(screen: NSScreen) async throws -> SCContentFilter {
-        try filter(screen: screen, content: await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true))
+        try filter(screen: screen, content: await content())
+    }
+    /// The displays and windows macOS lets Still capture.
+    static func content() async throws -> SCShareableContent {
+        try await withTimeLimit(8, "the list of windows") { try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true) }
     }
     static func filter(screen: NSScreen, content: SCShareableContent) throws -> SCContentFilter {
         let id = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
@@ -32,13 +36,13 @@ enum SelectionPurpose { case screenshot, text, scroll, recording }
         config.width = max(1, Int(region.width*screen.backingScaleFactor))
         config.height = max(1, Int(region.height*screen.backingScaleFactor))
         config.showsCursor = showsCursor ?? Preferences.shared.includeCursor
-        return try await SCScreenshotManager.captureImage(contentFilter: selected, configuration: config)
+        return try await withTimeLimit(8, "a picture of the screen") { try await SCScreenshotManager.captureImage(contentFilter: selected, configuration: config) }
     }
     /// Every display at once, from one window list: fetching the list costs as much as the grab itself, and
     /// grabbing together keeps the frozen images from the same moment.
     static func images(screens: [NSScreen]) async -> [ObjectIdentifier: Result<CGImage, Error>] {
         let content: SCShareableContent
-        do { content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true) }
+        do { content = try await Self.content() }
         catch { return Dictionary(uniqueKeysWithValues: screens.map { (ObjectIdentifier($0), .failure(error)) }) }
         let grabs = screens.map { screen in (ObjectIdentifier(screen), Task { try await image(screen: screen, filter: try filter(screen: screen, content: content)) }) }
         var results: [ObjectIdentifier: Result<CGImage, Error>] = [:]
@@ -67,8 +71,27 @@ enum SelectionPurpose { case screenshot, text, scroll, recording }
     private var bar: NSPanel?
     private var images: [ObjectIdentifier: CGImage] = [:]
     private var views: [SelectionSurface] = []
-    private var active = false
+    private var active = false { didSet { if active != oldValue { AppController.shared?.selectionChanged(active: active) } } }
     var isActive: Bool { active }
+    private var watchers: [(center: NotificationCenter, token: NSObjectProtocol)] = []
+    /// Gives the overlay the keyboard back after another app took it (one that opened a window, ⌘-Tab): the overlay
+    /// covers that app, so its keys should be the overlay's.
+    func refocus() {
+        guard active, let panel = panels.first(where: { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) }) ?? panels.first else { return }
+        panel.makeKeyAndOrderFront(nil); panel.makeFirstResponder(panel.contentView)
+    }
+    /// The frozen picture is of the displays as they were: when they change or sleep, or the user switches account, the
+    /// capture is called off rather than left covering the screen with an old picture.
+    private func watchDisplays() {
+        let frames = NSScreen.screens.map(\.frame), workspace = NSWorkspace.shared.notificationCenter
+        // Compared, because this also fires for other changes, such as the Dock moving.
+        watchers.append((center: NotificationCenter.default, token: NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { if NSScreen.screens.map(\.frame) != frames { self?.cancel() } }
+        }))
+        for name in [NSWorkspace.screensDidSleepNotification, NSWorkspace.sessionDidResignActiveNotification] {
+            watchers.append((center: workspace, token: workspace.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in MainActor.assumeIsolated { self?.cancel() } }))
+        }
+    }
     private var keyboardMonitor: Any?
     private var captureTask: Task<Void, Never>?
     private var holdingSpace = false
@@ -80,7 +103,7 @@ enum SelectionPurpose { case screenshot, text, scroll, recording }
     func begin(_ purpose: SelectionPurpose) {
         guard !active else { return }
         self.purpose = purpose; active = true; windowMode = false; timerDelay = 0
-        installKeyboardMonitor()
+        installKeyboardMonitor(); watchDisplays()
         // Grab every display first, before Still takes focus, so open menus, Spotlight and hover states
         // are in the picture. The overlay then sits on that frozen image, like the system tool.
         captureTask = Task {
@@ -104,6 +127,7 @@ enum SelectionPurpose { case screenshot, text, scroll, recording }
             images = shots
             // Still's own menu was in the grab; close it now so the overlay can take the pointer.
             AppController.shared.closeMenus()
+            NSApp.unhideWithoutActivation() // While Still is hidden (⌘H), none of its windows would show.
             for screen in NSScreen.screens {
                 let panel = SelectionPanel(contentRect: screen.frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
                 panel.title = "Capture Selection"
@@ -113,6 +137,9 @@ enum SelectionPurpose { case screenshot, text, scroll, recording }
                 panel.ignoresMouseEvents = false
                 // Stay up if you switch apps mid-selection; otherwise Still would stay "busy" with no overlay.
                 panel.hidesOnDeactivate = false
+                // ⌘H would hide it and leave Still busy with nothing on screen; and with one of Still's own dialogs open,
+                // a window that doesn't work alongside it gets no clicks at all.
+                panel.canHide = false; panel.worksWhenModal = true
                 let view = SelectionSurface(screen: screen, coordinator: self)
                 view.frame = CGRect(origin: .zero, size: screen.frame.size)
                 if let shot = shots[ObjectIdentifier(screen)] { view.setSnapshot(shot) }
@@ -171,7 +198,7 @@ enum SelectionPurpose { case screenshot, text, scroll, recording }
         let panel = SelectionPanel(contentRect: CGRect(origin: .zero, size: size), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.title = "Capture Bar"; panel.isReleasedWhenClosed = false
         panel.level = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue+1); panel.isOpaque = false; panel.backgroundColor = .clear; panel.hasShadow = true
-        panel.contentView = host; panel.hidesOnDeactivate = false
+        panel.contentView = host; panel.hidesOnDeactivate = false; panel.canHide = false; panel.worksWhenModal = true
         keptBar = panel
         return panel
     }
@@ -186,6 +213,7 @@ enum SelectionPurpose { case screenshot, text, scroll, recording }
     func setDimensions() {
         guard let width = Double(width), let height = Double(height), width > 1, height > 1 else { return }
         for view in views { view.fixedSize = CGSize(width: min(width, view.bounds.width), height: min(height, view.bounds.height)); view.refresh() }
+        refocus() // The next keys (arrows, Return) are for the area again, not the box just typed in.
     }
     func finish(on screen: NSScreen, rect: CGRect) {
         guard active else { return }
@@ -281,6 +309,7 @@ enum SelectionPurpose { case screenshot, text, scroll, recording }
     func close() {
         captureTask?.cancel(); captureTask = nil
         if let keyboardMonitor { NSEvent.removeMonitor(keyboardMonitor); self.keyboardMonitor = nil }
+        for watcher in watchers { watcher.center.removeObserver(watcher.token) }; watchers = []
         holdingSpace = false; pickingScreen = false; barScreen = nil
         active = false; for panel in panels { panel.close() }; panels = []; views = []; images = [:]; bar?.orderOut(nil); bar = nil }
 }
@@ -405,7 +434,15 @@ final class SelectionPanel: NSPanel { override var canBecomeKey: Bool { true }; 
     override func layout() { super.layout(); root.frame = bounds; frozen.frame = bounds; refresh() }
     override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); refresh() }
     override func updateTrackingAreas() { super.updateTrackingAreas(); trackingAreas.forEach(removeTrackingArea); addTrackingArea(NSTrackingArea(rect: bounds, options: [.activeAlways, .mouseMoved, .mouseEnteredAndExited, .inVisibleRect], owner: self)) }
-    override func resetCursorRects() { addCursorRect(bounds, cursor: moving ? .closedHand : coordinator.pickingScreen ? .pointingHand : coordinator.windowMode ? Self.cameraCursor : .crosshair) }
+    override func resetCursorRects() { addCursorRect(bounds, cursor: pointerCursor) }
+    private var pointerCursor: NSCursor { adjusting ? adjustCursor() : moving ? .closedHand : coordinator.pickingScreen ? .pointingHand : coordinator.windowMode ? Self.cameraCursor : .crosshair }
+    /// macOS only applies cursor rects in the window that has the keyboard. On a second display, or after a click on the
+    /// Capture Bar, the pointer kept another window's shape, so the overlay takes the keyboard as the pointer reaches it
+    /// (unless a size is being typed in the bar) and sets the pointer itself.
+    private func pointerIsHere() {
+        if let window, !window.isKeyWindow, !(NSApp.keyWindow?.firstResponder is NSTextView) { window.makeKey(); window.makeFirstResponder(self) }
+        pointerCursor.set()
+    }
     private static let cameraCursor: NSCursor = {
         let config = NSImage.SymbolConfiguration(pointSize: 17, weight: .regular).applying(.init(paletteColors: [.white]))
         guard let symbol = NSImage(systemSymbolName: "camera.fill", accessibilityDescription: nil)?.withSymbolConfiguration(config) else { return .pointingHand }
@@ -552,7 +589,7 @@ final class SelectionPanel: NSPanel { override var canBecomeKey: Bool { true }; 
         copiedColour = hex; refresh()
     }
 
-    override func mouseMoved(with event: NSEvent) { pointer = convert(event.locationInWindow, from: nil); updateHover(); if adjusting { adjustCursor().set() }; refresh() }
+    override func mouseMoved(with event: NSEvent) { pointer = convert(event.locationInWindow, from: nil); updateHover(); pointerIsHere(); refresh() }
     /// The Capture button sits under the box, or above it, or inside its bottom edge when there's no room.
     private func placeCaptureButton() {
         let show = adjusting && grab == nil && region.width > 0 && !coordinator.windowMode
@@ -597,7 +634,7 @@ final class SelectionPanel: NSPanel { override var canBecomeKey: Bool { true }; 
         refresh()
     }
     override func mouseExited(with event: NSEvent) { pointer = CGPoint(x: -100, y: -100); refresh() }
-    override func mouseEntered(with event: NSEvent) { pointer = convert(event.locationInWindow, from: nil); coordinator.pointerEntered(display); refresh() }
+    override func mouseEntered(with event: NSEvent) { pointer = convert(event.locationInWindow, from: nil); coordinator.pointerEntered(display); pointerIsHere(); refresh() }
     override func mouseDown(with event: NSEvent) {
         pointer = convert(event.locationInWindow, from: nil)
         if coordinator.pickingScreen { coordinator.finish(on: display, rect: CGRect(origin: .zero, size: bounds.size)); return }

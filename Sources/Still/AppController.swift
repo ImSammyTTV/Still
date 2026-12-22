@@ -14,7 +14,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let library = Library()
     let recorder = Recorder()
     private let selection = CaptureSelection()
-    var capturing: Bool { selection.isActive || library.busy }
+    var capturing: Bool { selection.isActive || library.busy || preparingRecording }
     private let scrolling = ScrollingSession()
     private var historyPanel: NSPanel?
     private var lastPreviewItem: CaptureItem?
@@ -38,8 +38,12 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var forceVideoEditor = false
     private var subscriptions = Set<AnyCancellable>()
     private var lastExternalApp: NSRunningApplication?
-    /// True while a finished recording is being exported and added to the library.
-    private(set) var preparingRecording = false
+    /// How many finished recordings are being exported and added to the library. Capturing carries on meanwhile: a long
+    /// recording takes minutes, and every shortcut used to do nothing until it was done.
+    private var preparingCount = 0
+    private var preparingRecording: Bool { preparingCount > 0 }
+    /// Editors that stepped aside for a capture, to come back after it.
+    private var steppedAside: [NSWindow] = []
     private var workspaceObserver: NSObjectProtocol?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -66,6 +70,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 case 11: self?.toggleDesktop()
                 case 12: self?.toggleOverlays()
                 case 13: self?.showClipboardMenu()
+                case Hotkeys.escapeID: if self?.selection.isActive == true { self?.selection.cancel() }
                 default: break
                 }
             }
@@ -76,7 +81,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         workspaceObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] note in
             if let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
                app.bundleIdentifier != Bundle.main.bundleIdentifier {
-                Task { @MainActor in self?.lastExternalApp = app }
+                Task { @MainActor in self?.lastExternalApp = app; self?.selection.refocus() }
             }
         }
         recorder.onComplete = { [weak self] url in
@@ -85,10 +90,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
             self.recordingHUD?.close(); self.recordingHUD = nil
             let metadata = self.recorder.completedMetadata, camera = self.recorder.completedCameraURL
             let showEditor = self.forceVideoEditor || Preferences.shared.openVideoEditor; self.forceVideoEditor = false
-            self.library.busy = true; self.preparingRecording = true; self.showCopyToast("Preparing your recording…")
+            self.preparingCount += 1; self.showCopyToast("Preparing your recording…")
             Task {
                 var keepOriginal = false
-                defer { self.library.busy = false; self.preparingRecording = false; if !keepOriginal { try? FileManager.default.removeItem(at: url) }; if let camera { try? FileManager.default.removeItem(at: camera) }; self.restoreOverlays() }
+                defer { self.preparingCount -= 1; if !keepOriginal { try? FileManager.default.removeItem(at: url) }; if let camera { try? FileManager.default.removeItem(at: camera) }; if !self.library.busy, !self.recorder.recording { self.restoreOverlays() } }
                 let gif = Preferences.shared.recordingFormat == "gif"
                 let exported = FileManager.default.temporaryDirectory.appendingPathComponent("Still-finished-\(UUID()).\(gif ? "gif" : "mp4")")
                 defer { try? FileManager.default.removeItem(at: exported) }
@@ -123,7 +128,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
             }
         }
         recorder.onWarning = { [weak self] text in self?.library.toast(text) }
-        recorder.onError = { [weak self] title, text in DesktopCover.shared.endCapture(); self?.recordingHUD?.close(); self?.showError(title, text) }
+        recorder.onError = { [weak self] title, text in DesktopCover.shared.endCapture(); self?.recordingHUD?.close(); self?.recordingHUD = nil; self?.restoreOverlays(); self?.showError(title, text) }
         recorder.onCancel = { [weak self] in DesktopCover.shared.endCapture(); self?.restoreOverlays() }
         recorder.$recording.sink { [weak self] active in
             RecordingAutomation.shared.update(recording: active) { [weak self] in self?.library.toast($0) }
@@ -165,7 +170,12 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // A menu bar app: only open Settings the first time, so launches at login stay out of the way.
         if !UserDefaults.standard.bool(forKey: "studioSetupComplete") { showMain() }
         if CommandLine.arguments.contains("--editor-demo") { demo() }
-        DispatchQueue.main.asyncAfter(deadline: .now()+1) { [weak self] in self?.selection.prewarm(); self?.checkSystemScreenshotShortcut() }
+        DispatchQueue.main.asyncAfter(deadline: .now()+1) { [weak self] in
+            self?.selection.prewarm()
+            // From the run loop, not from here: a dialog opened in a main queue block holds up the queue until it's
+            // answered, and with it every shortcut.
+            RunLoop.main.perform { [weak self] in MainActor.assumeIsolated { self?.checkSystemScreenshotShortcut() } }
+        }
         Updater.shared.start()
         ClipboardHistory.shared.start()
         EditorModel.sweepDragFolders()
@@ -398,7 +408,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func openPermissionSettings() {
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") { NSWorkspace.shared.open(url) }
     }
+    /// The capture overlay came up or went away.
+    func selectionChanged(active: Bool) { hotkeys.watchEscape(active) }
     func capture(_ mode: CaptureMode, delay: Int = 0, windowID: CGWindowID? = nil) {
+        // Pressed again with the overlay up (perhaps behind the app that took the keyboard): bring it back.
+        if selection.isActive { selection.refocus(); return }
         guard !library.busy, !recorder.recording, !recorder.choosing, !recorder.stopping else { library.toast("Finish the current capture or recording first"); return }
         if mode == .area || mode == .text { showAllInOne(purpose: mode == .text ? .text : .screenshot, delay: delay); return }
         library.busy = true
@@ -433,7 +447,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
             }
             args.append(file.path)
             do {
-                _ = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+                _ = try await ScreenCaptureAPI.content()
                 library.permissionGranted = true; library.permissionError = nil
                 _ = try await runCapture(args)
                 // Decoding the capture, and drawing a window onto the wallpaper, happen off the main thread.
@@ -547,7 +561,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let alert = NSAlert(); alert.messageText = "Save your edits?"; alert.informativeText = "Save annotations to your local library before closing."
         alert.addButton(withTitle: "Save"); alert.addButton(withTitle: "Discard Edits"); alert.addButton(withTitle: "Cancel")
         switch alert.runModal() {
-        case .alertFirstButtonReturn: model.saveNow(); return !model.dirty
+        case .alertFirstButtonReturn:
+            // Drawing and encoding a big picture takes seconds, so the window closes once that's done, not before Still answers.
+            if model.saving { model.saveNow(); return !model.dirty }
+            model.save { [weak sender] in if !model.dirty { sender?.close() } }
+            return false
         case .alertSecondButtonReturn: return true
         default: return false
         }
@@ -665,6 +683,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let panel = SelectionPanel(contentRect: NSRect(x: screen.visibleFrame.midX-110, y: screen.visibleFrame.minY+24, width: 220, height: 44), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.isOpaque = false; panel.backgroundColor = .clear; panel.level = .floating
         panel.hidesOnDeactivate = false; panel.isMovableByWindowBackground = false; panel.becomesKeyOnlyIfNeeded = true
+        panel.canHide = false; panel.worksWhenModal = true
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.contentView = FirstClickHostingView(rootView: RecordingHUD(recorder: recorder))
         NSApp.unhideWithoutActivation(); panel.orderFrontRegardless(); recordingHUD = panel
@@ -677,11 +696,20 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if selection.isActive { DispatchQueue.main.asyncAfter(deadline: .now()+0.5) { [weak self] in MainActor.assumeIsolated { self?.showError(title, text) } }; return }
         // Every error Still shows goes in the log too, so a problem report can say what went wrong and when.
         DiagnosticLog.log("Error shown: \(title): \(text)")
-        showMain(); let alert = NSAlert(); alert.messageText = title; alert.informativeText = text; alert.addButton(withTitle: "OK"); alert.runModal()
+        // From the run loop, so what called this can finish (and Still is free to capture again) while the alert is up.
+        RunLoop.main.perform { [weak self] in
+            MainActor.assumeIsolated { self?.showMain(); let alert = NSAlert(); alert.messageText = title; alert.informativeText = text; alert.addButton(withTitle: "OK"); alert.runModal() }
+        }
     }
     private func hideForCapture() {
         // Normal windows stay when Still's own windows may be captured; floating ones always step aside.
-        for window in NSApp.windows where window.isVisible && !(Preferences.shared.captureOwnWindows && window.level == .normal) { window.orderOut(nil) }
+        let covers = DesktopCover.shared.windowIDs
+        for window in NSApp.windows where window.isVisible && !(Preferences.shared.captureOwnWindows && window.level == .normal) {
+            // The cover over the desktop icons is meant to be in the picture.
+            if window.windowNumber > 0, covers.contains(CGWindowID(window.windowNumber)) { continue }
+            if editors.values.contains(where: { $0 === window }), !steppedAside.contains(where: { $0 === window }) { steppedAside.append(window) }
+            window.orderOut(nil)
+        }
     }
 }
 
@@ -745,7 +773,11 @@ extension AppController {
         guard !NSApp.windows.contains(where: { $0.isVisible && $0.canBecomeMain }) else { return }
         lastExternalApp?.activate()
     }
-    private func restoreOverlays() { if !overlaysHidden { for panel in Array(previewPanels.values)+Array(pins.values) { panel.orderFrontRegardless() } } }
+    private func restoreOverlays() {
+        // An editor that stayed hidden couldn't be opened again if its picture wasn't in History yet.
+        for window in steppedAside where editors.values.contains(where: { $0 === window }) { window.orderFront(nil) }
+        steppedAside = []
+        if !overlaysHidden { for panel in Array(previewPanels.values)+Array(pins.values) { panel.orderFrontRegardless() } } }
     @objc func restoreLastCapture() { if let item = lastPreviewItem ?? library.items.first { showPreview(item) } }
     @objc func showHistory() {
         if let panel = historyPanel { panel.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true); return }
@@ -756,8 +788,8 @@ extension AppController {
         historyPanel = panel; panel.center(); panel.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
     }
     func showAllInOne(purpose: SelectionPurpose = .screenshot, delay: Int = 0) {
+        if selection.isActive { selection.refocus(); return }
         guard !library.busy, !recorder.recording, !recorder.choosing, !recorder.stopping else { return }
-        
         library.busy = true
         let previous = NSWorkspace.shared.frontmostApplication
         if previous?.bundleIdentifier != Bundle.main.bundleIdentifier { lastExternalApp = previous }

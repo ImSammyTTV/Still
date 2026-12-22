@@ -33,18 +33,21 @@ function readPixels(parts, width, height) {
 // Windows whose parts were looked for before the pixels came are looked at again, and the colour shown.
 function refreshPixels() { for (const win of config?.windows || []) if (win.picturedParts && !(win.parts && win.parts.length)) { win.picturedParts = false; win.parts = null; } if (config) draw(); }
 function loadPicture(data) {
-  const parts = data.imageParts || [{ path: data.imagePath, y: 0 }];
+  const parts = pictureParts(data);
+  if (!parts.length) return Promise.reject(new Error('The picture of the screen is missing.'));
   image.width = data.imageWidth; image.height = data.imageHeight;
-  readPixels(parts, data.imageWidth, data.imageHeight);
   const paint = image.getContext('2d');
   return Promise.all(parts.map(async (part) => {
-    const img = new Image();
-    img.crossOrigin = 'anonymous'; // So the colour under the crosshair can be read from it.
-    img.src = still.fileUrl(part.path);
-    await img.decode(); // Decoded off the page's main thread, all strips at once.
+    const open = () => { const img = new Image(); img.crossOrigin = 'anonymous'; img.src = still.fileUrl(part.path); return img; }; // crossOrigin, so the colour under the crosshair can be read from it.
+    let img = open();
+    // Decoded off the page's main thread, all strips at once. One that fails is asked for once more before giving up.
+    try { await img.decode(); } catch { img = open(); await img.decode(); }
     paint.drawImage(img, 0, part.y);
   }));
 }
+const pictureParts = (data) => data.imageParts || [{ path: data.imagePath, y: 0 }];
+// If the graphics driver restarts, a canvas comes back empty: the frozen screen is painted again rather than left black.
+for (const surface of [image, canvas]) surface.addEventListener('contextrestored', () => { if (config) loadPicture(config).then(() => { resize(); draw(); }, () => {}); });
 // The colour under the crosshair, from the pixels read once.
 function colourAt(p) {
   const data = pixelData();
@@ -75,6 +78,8 @@ function partsOf(win) {
 }
 let partDepth = 0, lastPartStep = -1000;
 let windowMode = false, spaceHeld = false, purpose = 'screenshot', aspect = 0, fixed = null;
+// Timer: choose what to capture first; it's taken after the countdown (see overlay:timer).
+let timerDelay = 0;
 // The magnifier's zoom steps; the scroll wheel moves between them and the choice is remembered.
 const ZOOMS = G.MAGNIFIER_ZOOMS;
 let magnifierZoom = (() => { try { const z = Number(localStorage.getItem('stillMagnifierZoom')); return ZOOMS.includes(z) ? z : 8; } catch { return 8; } })();
@@ -92,17 +97,20 @@ function init(data) {
   if (data.warm) still.send('overlay:ready');
   config = { ...data, rawWindows: data.windows || [], width: innerWidth, height: innerHeight };
   scaleWindows();
-  purpose = data.purpose === 'record' ? 'record' : data.purpose;
+  purpose = data.purpose; timerDelay = 0; // A page waiting for its turn may have heard of an earlier capture's timer.
   if (data.primary) document.body.classList.add('primary');
   if (data.last) region = data.last;
   $('.mode[data-mode="scroll"]').hidden = !data.canScroll;
   // The window stays hidden until the frozen screen is on it, so it never flashes black or shows a half-drawn page.
-  // Two frames normally; a hidden window may get no frames at all, so a timer makes sure it is shown anyway.
+  // Two frames when it's getting any; otherwise a timer makes sure it is shown anyway.
   let told = false;
-  const tell = () => { if (!told) { told = true; still.send('overlay:drawn'); } };
-  // The pixels are read back once, just after the window is up, so the first move of the pointer doesn't wait for it.
-  const shown = () => { requestAnimationFrame(() => requestAnimationFrame(tell)); setTimeout(tell, 120); };
-  loadPicture(data).then(() => { resize(); setWindowMode(data.windowMode); updateBar(); draw(); shown(); }, shown);
+  // The pixels are read back once, just after the window is up, so neither opening it nor the first move of the pointer waits for it.
+  const tell = () => { if (!told) { told = true; still.send('overlay:drawn'); readPixels(pictureParts(data), data.imageWidth, data.imageHeight); } };
+  // A page that is hidden gets no frames and its timers are held back, so there's nothing to wait for: it says so at once.
+  const shown = () => { if (document.hidden) return tell(); requestAnimationFrame(() => requestAnimationFrame(tell)); setTimeout(tell, 120); };
+  loadPicture(data).then(() => { resize(); setWindowMode(data.windowMode); updateBar(); draw(); shown(); },
+    // Without the frozen screen this would be a black window over everything with nothing to select, so the capture ends, saying why.
+    () => cancel('Still couldn’t load the picture of your screen. Try again.'));
   refreshIcons();
   window.focus();
 }
@@ -121,10 +129,9 @@ addEventListener('resize', () => { if (config) { config.width = innerWidth; conf
 if (window.__STILL_PARAMS__.init) init(window.__STILL_PARAMS__.init);
 else { refreshIcons(); still.on('overlay:init', init, () => still.send('overlay:ready')); }
 still.on('overlay:purpose', (next) => { purpose = next; if (!StillCaptureInput.allowsWindowSelection(next)) setWindowMode(false, true); updateBar(); });
-still.on('overlay:windowMode', (on) => setWindowMode(on, true));
-// Timer: choose what to capture first; it's taken after the countdown. Set from any display's bar, so every overlay
-// shows it, and an area already waiting on this display goes straight to the countdown.
-let timerDelay = 0;
+still.on('overlay:windowMode', (on) => { if (on !== windowMode) setWindowMode(on, true); });
+// The timer can be set from any display's bar, so every overlay shows it, and an area already waiting on this display
+// goes straight to the countdown.
 still.on('overlay:timer', (delay) => {
   timerDelay = delay || 0; updateBar();
   if (timerDelay && adjusting && region && region.w > 2 && region.h > 2) finish(region);
@@ -188,7 +195,6 @@ function roundRect(x, y, w, h, r) { ctx.beginPath(); ctx.roundRect(x, y, w, h, r
 
 function draw() {
   if (!config) return;
-  document.body.classList.toggle('pointer-known', pointer.x >= 0);
   ctx.clearRect(0, 0, innerWidth, innerHeight);
   if (windowMode) return drawWindowMode();
   ctx.fillStyle = 'rgba(0,0,0,.28)';
@@ -249,7 +255,6 @@ function drawWindowMode() {
     ctx.fillStyle = selectionAlpha(0.32); ctx.fillRect(r.x, r.y, r.w, r.h);
     ctx.strokeStyle = selectionAlpha(0.85); ctx.lineWidth = 1; ctx.strokeRect(r.x + 0.5, r.y + 0.5, r.w - 1, r.h - 1);
   }
-  const cam = $('#camera'); cam.style.left = `${pointer.x}px`; cam.style.top = `${pointer.y}px`;
   const text = !hovered ? 'Hold Space and move over a window'
     : part.depth > 0 ? `Click to capture this part · scroll ${part.depth < part.deepest ? 'for a smaller part, or ' : ''}up for the whole window`
     : part.deepest > 0 ? 'Click to capture window · scroll down for the page inside' : 'Click to capture window';
@@ -339,6 +344,9 @@ function leave() {
 }
 addEventListener('mousemove', (e) => {
   if (config) config.pointer = null; // The mouse now says where the pointer is.
+  // The button came up where this page couldn't hear it (another window took the mouse mid-drag): the drag ends here,
+  // instead of the area following a pointer that isn't holding it.
+  if ((anchor || grab) && !(e.buttons & 1)) return release(e);
   // A drag carries on over the bar: the area keeps following the pointer rather than freezing there.
   if (!anchor && !grab && onBar(e)) return leave();
   pointer = point(e); square = e.shiftKey;
@@ -369,7 +377,8 @@ addEventListener('mousedown', (e) => {
   anchor = pointer; region = fixed ? G.intersect({ ...pointer, ...fixed }, bounds()) : null; draw();
 });
 
-addEventListener('mouseup', (e) => {
+addEventListener('mouseup', release);
+function release(e) {
   if (grab) { pointer = point(e); square = e.shiftKey; follow(); grab = null; setCursor(G.handleAt(region, pointer)); updateBar(); draw(); return; }
   if (!anchor || windowMode) return;
   // Where the button came up is the selection, whether or not a frame was drawn since the last move.
@@ -379,7 +388,7 @@ addEventListener('mouseup', (e) => {
     if (!adjusts()) return finish(region);
     adjusting = true; setCursor(G.handleAt(region, pointer)); updateBar(); draw();
   } else draw();
-});
+}
 
 document.documentElement.addEventListener('mouseleave', leave);
 
@@ -449,7 +458,7 @@ addEventListener('keydown', (e) => {
   else if (key === 'c' && pointer.x >= 0) {
     // Copy the colour under the crosshair and keep selecting: grab a few, then capture or press Esc.
     const hex = colourAt(pointer);
-    if (hex) { still.send('overlay:color', hex); toast(`Copied ${hex}`); }
+    if (hex) still.invoke('overlay:color', hex).then(() => toast(`Copied ${hex}`), (error) => toast(`Couldn’t copy the colour: ${explain(error)}`));
   }
   updateBar();
 }, true);
@@ -459,7 +468,7 @@ function finish(rect, windowId) {
   const r = G.normalize(rect);
   still.send('overlay:done', { displayId: config.displayId, rect: r, px: { x: r.x * pixelScale, y: r.y * pixelScale, w: r.w * pixelScale, h: r.h * pixelScale }, purpose, windowId: windowId ?? null });
 }
-function cancel() { still.send('overlay:cancel'); }
+function cancel(reason) { still.send('overlay:cancel', reason); }
 // The whole display. A plain screenshot is taken straight from the frozen screen; with the timer set, or for text,
 // a recording or a scrolling capture, it goes the usual way, so the countdown runs, the text is read or the
 // recording starts.

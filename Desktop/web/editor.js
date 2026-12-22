@@ -723,10 +723,10 @@ async function saveEdits() {
   }
 }
 // Saving re-renders and encodes the whole picture, so it waits for a real pause rather than landing mid-stroke, and
-// never runs while the mouse button is down.
+// never runs while the mouse button is down, or while a label is being typed (it's out of the picture until it's done).
 function scheduleSave() {
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => { if (pointerDown) return scheduleSave(); persist().catch(() => {}); }, 2000);
+  saveTimer = setTimeout(() => { if (pointerDown || textEditor) return scheduleSave(); persist().catch(() => {}); }, 2000);
 }
 let pointerDown = false;
 addEventListener('pointerdown', () => { pointerDown = true; }, true);
@@ -734,19 +734,23 @@ addEventListener('pointerup', () => { pointerDown = false; }, true);
 addEventListener('blur', () => { pointerDown = false; });
 // Closing the window (the close button, Alt+F4, Ctrl+W) waits for the last edits to be saved first;
 // a save fired from beforeunload could be cut off when the page goes away.
+// If they can't be saved (a full disk, a folder that has gone), closing again within ten seconds closes without them.
+let saveFailedAt = -Infinity;
 window.__TAURI__.webviewWindow.getCurrentWebviewWindow().onCloseRequested(async (event) => {
-  if (!itemId || captureGone || (!dirty && !inFlight)) return;
+  finishTextEdit();
+  if (!itemId || captureGone || (!dirty && !inFlight) || performance.now() - saveFailedAt < 10000) return;
   event.preventDefault();
   clearTimeout(saveTimer);
-  try { await persist(); } catch { return; }
+  try { await persist(); }
+  catch (error) { saveFailedAt = performance.now(); toast(`Couldn’t save your changes: ${explain(error)} Close again to discard them.`); return; }
   window.__TAURI__.webviewWindow.getCurrentWebviewWindow().destroy();
 });
 addEventListener('keydown', (e) => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'w') { e.preventDefault(); still.send('window:close'); } });
 
-$('#copy').onclick = async () => { finishTextEdit(); await still.picture('copy', await flattenToBlob()); toast('Copied to clipboard'); };
+$('#copy').onclick = async () => { finishTextEdit(); try { await still.picture('copy', await flattenToBlob()); toast('Copied to clipboard'); } catch (e) { toast(`Couldn’t copy: ${explain(e)}`); } };
 $('#save').onclick = async () => { finishTextEdit(); try { await persist(); const file = await still.picture('export', await flattenToBlob(), { name: document.title, saveAs: false }); if (file) toast(`Saved to ${file.split(/[\\/]/).slice(-2).join('/')}`); } catch (e) { toast(`Couldn’t save: ${explain(e)}`); } };
 $('#saveAs').onclick = async () => { finishTextEdit(); try { const file = await still.picture('export', await flattenToBlob(), { name: document.title, saveAs: true }); if (file) toast('Saved'); } catch (e) { toast(`Couldn’t save: ${explain(e)}`); } };
-$('#pin').onclick = async () => still.picture('pin', await flattenToBlob());
+$('#pin').onclick = async () => { finishTextEdit(); try { await still.picture('pin', await flattenToBlob()); } catch (e) { toast(`Couldn’t pin: ${explain(e)}`); } };
 $('#ocr').onclick = () => recognize();
 async function recognize() {
   toast('Recognizing text…');

@@ -54,7 +54,6 @@ private final class EncodingSession: @unchecked Sendable {
     let reader: AVAssetReader
     let writer: AVAssetWriter
     init(reader: AVAssetReader, writer: AVAssetWriter) { self.reader = reader; self.writer = writer }
-    func cancel() { reader.cancelReading(); writer.cancelWriting() }
 }
 public enum VideoEncoder {
     public static func encode(_ video: PreparedVideo, to url: URL, quality: VideoQuality, codec: VideoCodec = .h264, progress: @escaping @Sendable (Double) -> Void) async throws {
@@ -83,30 +82,46 @@ public enum VideoEncoder {
         }
         let audioSource = audioOutput, audioSink = audioInput
         writer.shouldOptimizeForNetworkUse = true
+        // Cancelling is noticed by the pumps, which look for it at every frame, and the reader and writer are only stopped
+        // once both have returned. Stopping them from another thread while a frame was being copied could crash Still.
         do {
-            try await withTaskCancellationHandler {
-                guard writer.startWriting() else { throw writer.error ?? VideoError.export }
-                writer.startSession(atSourceTime: .zero)
-                guard reader.startReading() else { throw reader.error ?? VideoError.export }
-                async let videoResult: Void = pump(output, to: input, session: session, duration: video.duration, progress: progress)
-                async let audioResult: Void = pump(audioSource, to: audioSink, session: session, duration: video.duration, progress: nil)
-                try await videoResult; try await audioResult
-                try Task.checkCancellation()
-                if reader.status == .failed { throw reader.error ?? VideoError.export }
-                await writer.finishWriting()
-                guard writer.status == .completed else { throw writer.error ?? VideoError.export }
-                progress(1)
-            } onCancel: { session.cancel() }
-        } catch { session.cancel(); try? FileManager.default.removeItem(at: url); throw error }
+            try Task.checkCancellation()
+            guard writer.startWriting() else { throw writer.error ?? VideoError.export }
+            writer.startSession(atSourceTime: .zero)
+            guard reader.startReading() else { throw reader.error ?? VideoError.export }
+            async let videoResult: Void = pump(output, to: input, session: session, duration: video.duration, progress: progress)
+            async let audioResult: Void = pump(audioSource, to: audioSink, session: session, duration: video.duration, progress: nil)
+            try await videoResult; try await audioResult
+            try Task.checkCancellation()
+            if reader.status == .failed { throw reader.error ?? VideoError.export }
+            await writer.finishWriting()
+            guard writer.status == .completed else { throw writer.error ?? VideoError.export }
+            progress(1)
+        } catch {
+            if reader.status == .reading { reader.cancelReading() }
+            if writer.status == .writing { writer.cancelWriting() }
+            try? FileManager.default.removeItem(at: url); throw error
+        }
     }
     private static func pump(_ output: AVAssetReaderOutput?, to input: AVAssetWriterInput?, session: EncodingSession, duration: Double, progress: (@Sendable (Double) -> Void)?) async throws {
         guard let output, let input else { return }
+        var lastMoved = SuspendingClock.now
         while true {
             try Task.checkCancellation()
             if session.writer.status == .failed { throw session.writer.error ?? VideoError.export }
             if session.reader.status == .failed { throw session.reader.error ?? VideoError.export }
-            guard input.isReadyForMoreMediaData else { try await Task.sleep(for: .milliseconds(3)); continue }
-            guard let buffer = output.copyNextSampleBuffer() else { input.markAsFinished(); return }
+            guard input.isReadyForMoreMediaData else {
+                // An encoder that has stopped taking frames altogether would be waited for until Still was quit.
+                if lastMoved.duration(to: SuspendingClock.now) > .seconds(300) { throw VideoError.export }
+                try await Task.sleep(for: .milliseconds(3)); continue
+            }
+            lastMoved = SuspendingClock.now
+            guard let buffer = output.copyNextSampleBuffer() else {
+                // No more frames, or none because reading failed: only a writer that's still writing can be told it's done.
+                if session.reader.status == .failed { throw session.reader.error ?? VideoError.export }
+                guard session.writer.status == .writing else { throw session.writer.error ?? VideoError.export }
+                input.markAsFinished(); return
+            }
             guard input.append(buffer) else { throw session.writer.error ?? VideoError.export }
             if let progress { progress(min(0.99, max(0, CMSampleBufferGetPresentationTimeStamp(buffer).seconds/max(0.01, duration)))) }
         }

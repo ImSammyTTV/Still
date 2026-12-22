@@ -21,9 +21,15 @@ struct HistoryView: View {
     /// Find Similar: the screenshot the grid is showing look-alikes of, and what was found.
     @State private var similarTo: CaptureItem?
     @State private var similarIDs: [UUID] = []
+    @State private var lookingForSimilar = false
     private func findSimilar(_ item: CaptureItem) {
-        similarTo = item; similarIDs = []; selected = item.id
-        Task { let found = await library.similar(to: item); if similarTo?.id == item.id { similarIDs = found } }
+        similarTo = item; similarIDs = []; selected = item.id; lookingForSimilar = true
+        Task { let found = await library.similar(to: item); if similarTo?.id == item.id { similarIDs = found; lookingForSimilar = false } }
+    }
+    private func similarSummary(count: Int, title: String) -> String {
+        if count == 1 { return "1 screenshot looks like “\(title)”" }
+        if count > 1 { return "\(count) screenshots look like “\(title)”" }
+        return lookingForSimilar ? "Looking for screenshots like “\(title)”…" : "Nothing else in your history looks like “\(title)”"
     }
     /// Find Similar in a Folder: pictures on disk that look like a capture.
     @State private var folderSearch: (item: CaptureItem, folder: URL, matches: [Library.FolderMatch], scanned: Int, capped: Bool, busy: Bool)?
@@ -69,8 +75,7 @@ struct HistoryView: View {
             } else if let target = similarTo {
                 HStack(spacing: 10) {
                     Image(systemName: "square.on.square").foregroundStyle(Color.accentColor)
-                    let count = items.count - 1
-                    Text(count > 0 ? "\(count) \(count == 1 ? "screenshot looks" : "screenshots look") like “\(target.title)”" : "Looking for screenshots like “\(target.title)”…")
+                    Text(similarSummary(count: items.count - 1, title: target.title))
                     Spacer()
                     Button("Show All") { similarTo = nil }
                 }.padding(.horizontal, 14).padding(.vertical, 8).background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))

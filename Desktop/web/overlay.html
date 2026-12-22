@@ -6,9 +6,9 @@
 <link rel="stylesheet" href="style.css">
 <style>
   html, body { background: #000; cursor: crosshair; }
-  /* Window selection draws its own camera pointer, so the system one is hidden, but only once the page knows where
-     the pointer is: until then the normal pointer stays, or there would be none at all. */
-  body.window-mode.pointer-known { cursor: none; }
+  /* Window selection's camera pointer is a system pointer with its own picture, never one drawn by the page: the system
+     moves it even when the page gets no frames, so it can't stick or disappear. */
+  body.window-mode { cursor: url(camera-pointer.svg) 16 16, crosshair; }
   body.moving-selection { cursor: grabbing; }
   /* Under an area being adjusted: takes it, like Enter or a double-click inside. */
   .sel-capture { position: fixed; display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 14px; border: 1px solid var(--chrome-border);
@@ -33,8 +33,6 @@
   .dim::placeholder { color: var(--on-chrome-2); }
   .times { color: var(--on-chrome-2); }
   #aspect { padding: 0 9px; }
-  .camera { position: fixed; pointer-events: none; display: none; color: var(--on-chrome); filter: drop-shadow(0 1px 2px rgba(0,0,0,.9)); transform: translate(-50%, -50%); }
-  body.window-mode.pointer-known .camera { display: block; }
   /* The bar's menus keep the normal pointer, as the bar does, whatever the screen behind them shows. */
   .menu { color: var(--on-chrome); background: var(--hud); border-color: var(--chrome-border); cursor: default; }
 
@@ -43,7 +41,6 @@
 <body>
 <canvas id="canvas"></canvas>
 <button class="sel-capture" id="selCapture" hidden><i data-lucide="camera" style="width:15px;height:15px"></i>Capture</button>
-<div class="camera" id="camera"><i data-lucide="camera" style="width:24px;height:24px"></i></div>
 <div class="bar" id="bar">
   <span class="brand" id="barHandle" title="Drag to move the Capture Bar" aria-label="Move the Capture Bar" role="button"><span class="mark"></span></span>
   <!-- The same order and glyphs as the Mac bar (rectangle.dashed, macwindow, display, arrow.down.to.line | text.viewfinder,

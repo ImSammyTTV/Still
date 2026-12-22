@@ -32,8 +32,8 @@ import SwiftUI
         let size = CGSize(width: 168, height: 168)
         let panel = NSPanel(contentRect: CGRect(x: screen.frame.midX - size.width/2, y: screen.frame.midY - size.height/2, width: size.width, height: size.height), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.isOpaque = false; panel.backgroundColor = .clear; panel.hasShadow = true; panel.level = .screenSaver
-        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]; panel.hidesOnDeactivate = false; panel.isReleasedWhenClosed = false
-        panel.contentView = NSHostingView(rootView: CountdownView(countdown: self) { [weak self] in self?.cancel() })
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]; panel.hidesOnDeactivate = false; panel.isReleasedWhenClosed = false; panel.canHide = false; panel.worksWhenModal = true
+        panel.contentView = FirstClickHostingView(rootView: CountdownView(countdown: self) { [weak self] in self?.cancel() })
         panel.orderFrontRegardless()
         self.panel = panel
     }

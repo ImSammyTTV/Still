@@ -166,6 +166,22 @@ final class Library: ObservableObject {
     /// Edited pictures and their projects are written here, one at a time, so when two saves of the same capture
     /// overlap (a background save, then saving as the window closes) the newer one always lands last.
     private static let updateQueue = DispatchQueue(label: "Still capture updates", qos: .userInitiated)
+    /// A project that can't be read (damaged, or made by a newer Still) opens as its flattened picture. Saving over it
+    /// would lose the original picture and its marks for good, so it's kept beside the new one first.
+    nonisolated private static func keepUnreadableProject(_ url: URL) {
+        guard FileManager.default.fileExists(atPath: url.path), (try? ProjectDocument.read(url)) == nil else { return }
+        try? FileManager.default.copyItem(at: url, to: url.appendingPathExtension("unreadable-\(Int(Date().timeIntervalSince1970))"))
+    }
+    /// Puts a file where the user asked, replacing what's there only once the whole of it has arrived. Call it off the
+    /// main thread: to another drive, a long video is a slow copy.
+    nonisolated static func install(_ source: URL, at destination: URL, moving: Bool) throws {
+        let files = FileManager.default
+        let arriving = destination.deletingLastPathComponent().appendingPathComponent(".still-\(UUID().uuidString).partial")
+        do {
+            if moving { try files.moveItem(at: source, to: arriving) } else { try files.copyItem(at: source, to: arriving) }
+            if files.fileExists(atPath: destination.path) { _ = try files.replaceItemAt(destination, withItemAt: arriving) } else { try files.moveItem(at: arriving, to: destination) }
+        } catch { try? files.removeItem(at: arriving); throw error }
+    }
     /// The newest save of each capture, so an older one finishing late doesn't put back its picture's size.
     private var updateTokens: [UUID: UUID] = [:]
     func update(_ item: CaptureItem, image: CGImage, document: ProjectDocument? = nil) throws {
@@ -175,7 +191,7 @@ final class Library: ObservableObject {
         if let idx = items.firstIndex(where: { $0.id == item.id }) { items[idx].width = image.width; items[idx].height = image.height }
         if let document, let idx = items.firstIndex(where: { $0.id == item.id }) {
             let name = "\(item.id.uuidString).stillshot", projectURL = root.appendingPathComponent(name)
-            try Self.updateQueue.sync { try document.write(projectURL) }; items[idx].projectFilename = name
+            try Self.updateQueue.sync { Self.keepUnreadableProject(projectURL); try document.write(projectURL) }; items[idx].projectFilename = name
         }
         forgetThumbnail(item.id)
         try persist()
@@ -189,7 +205,7 @@ final class Library: ObservableObject {
             Self.updateQueue.async {
                 let result: Result<Void, Error> = Result {
                     try png.write(to: file, options: .atomic)
-                    if let document { try document.write(projectURL) }
+                    if let document { Self.keepUnreadableProject(projectURL); try document.write(projectURL) }
                 }
                 done.resume(with: result)
             }
@@ -456,7 +472,7 @@ final class Library: ObservableObject {
                 // A long recording is hundreds of megabytes: it's copied off the main thread.
                 let source = url(item)
                 Self.fileQueue.async { [weak self] in
-                    let result: Result<Void, Error> = Result { try Data(contentsOf: source).write(to: destination, options: .atomic) }
+                    let result: Result<Void, Error> = Result { try Self.install(source, at: destination, moving: false) }
                     DispatchQueue.main.async { MainActor.assumeIsolated {
                         switch result {
                         case .success: self?.toast("Recording saved")

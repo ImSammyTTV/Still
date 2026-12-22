@@ -10,7 +10,8 @@ enum WindowPartsFinder {
     /// From macOS's accessibility tree, only when Still is already allowed to read it (Privacy & Security →
     /// Accessibility); it never asks for that here. Frames are global, top-left origin, like CGWindowList's.
     static func accessibility(pid: pid_t, frame: CGRect) -> [CGRect] {
-        guard pid > 0, AXIsProcessTrusted() else { return [] }
+        // Never Still's own windows: this runs off the main thread, where asking them could crash Still.
+        guard pid > 0, pid != ProcessInfo.processInfo.processIdentifier, AXIsProcessTrusted() else { return [] }
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.25)
         guard let windows = value(app, kAXWindowsAttribute) as? [AXUIElement],

@@ -45,6 +45,11 @@ struct Recorded { area: marks::Area, display: marks::Area, scale: f64 }
 #[derive(Default)]
 struct Session {
     busy: bool,
+    /// The capture under way is one with an overlay to choose from, and whether that has appeared yet.
+    selecting: bool,
+    shown: bool,
+    /// When the capture was asked for, to note in the log one that was slow to appear.
+    began: Option<std::time::Instant>,
     purpose: String,
     grabs: Vec<Grab>,
     overlays: Vec<String>,
@@ -54,12 +59,13 @@ struct Session {
     handing: Option<String>,
     /// Overlays waiting to show until their page has drawn the frozen screen, and the one that takes the keyboard.
     unshown: Vec<String>,
+    /// Overlays whose page had drawn before the capture got round to waiting for it.
+    drawn: Vec<String>,
     focus_overlay: Option<String>,
     /// Counts selections, so one that was cancelled while its overlays were still being built can tell.
     generation: u64,
     /// Timer: seconds between choosing what to capture and taking it from the live screen; 0 = straight away.
     timer: u64,
-    from_shortcut: bool,
     previews: Vec<(String, String)>,
     recording: Option<Value>,
     recorded: Option<Recorded>,
@@ -152,36 +158,34 @@ fn glass<'a>(builder: WebviewWindowBuilder<'a, tauri::Wry, AppHandle>) -> Webvie
     #[allow(unreachable_code)] builder
 }
 
-/// Brings a capture overlay to the front with keyboard focus. Windows refuses focus to a process that didn't receive
-/// the last input, and a global shortcut counts as input for the app that was in front, so without this the overlay
-/// appears but Escape, Enter and the arrows keep going to that app. A synthetic tap of Alt earns the right to focus.
-fn take_focus(win: &WebviewWindow) {
-    #[cfg(windows)] {
-        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{keybd_event, KEYEVENTF_KEYUP, VK_MENU};
-        unsafe { keybd_event(VK_MENU as u8, 0, 0, 0); keybd_event(VK_MENU as u8, 0, KEYEVENTF_KEYUP, 0); }
-    }
-    let _ = win.set_focus();
-}
-
 /// While an overlay is open, Escape cancels the capture even if the overlay never got keyboard focus.
-/// The shortcut lives only as long as the selection: end_selection removes it.
+/// The shortcut lives only as long as the selection: end_selection removes it. Both happen on the main thread, one after
+/// the other, and neither is waited for: a capture that waited here while a window was being built could hang.
 fn watch_escape(app: &AppHandle) {
-    WATCHING_ESCAPE.store(true, std::sync::atomic::Ordering::SeqCst);
-    let _ = app.global_shortcut().on_shortcut("Escape", |app, _shortcut, event| {
-        if event.state != ShortcutState::Pressed { return; }
-        let app = app.clone();
-        // Off the handler's thread, so removing the shortcut inside end_selection never waits on the handler itself.
-        std::thread::spawn(move || {
-            if st(&app).session.lock().unwrap().busy { end_selection(&app); } else { unwatch_escape(&app); }
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if !st(&handle).session.lock().unwrap().selecting { return; } // Over before it got this far.
+        WATCHING_ESCAPE.store(true, std::sync::atomic::Ordering::SeqCst);
+        if handle.global_shortcut().is_registered("Escape") { return; }
+        let watched = handle.global_shortcut().on_shortcut("Escape", |app, _shortcut, event| {
+            if event.state != ShortcutState::Pressed { return; }
+            let app = app.clone();
+            // Off the handler's thread, so removing the shortcut inside end_selection never waits on the handler itself.
+            std::thread::spawn(move || { let open = st(&app).session.lock().unwrap().selecting; if open { end_selection(&app); } else { unwatch_escape(&app); } });
         });
+        if let Err(e) = watched { diag::log("warning", &format!("Escape couldn’t be watched for this capture (another app may hold it): {e}")); }
     });
 }
 /// Whether Escape is held for an open selection, so shortcuts registered again meanwhile (Settings closing, a
 /// shortcut being recorded) don't take away the way out of the capture.
 static WATCHING_ESCAPE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 fn unwatch_escape(app: &AppHandle) {
-    WATCHING_ESCAPE.store(false, std::sync::atomic::Ordering::SeqCst);
-    let _ = app.global_shortcut().unregister("Escape");
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if st(&handle).session.lock().unwrap().selecting { return; } // The next capture has begun and needs it.
+        WATCHING_ESCAPE.store(false, std::sync::atomic::Ordering::SeqCst);
+        let _ = handle.global_shortcut().unregister("Escape");
+    });
 }
 
 fn focus_or<F: FnOnce() -> Option<WebviewWindow>>(app: &AppHandle, label: &str, make: F) -> Option<WebviewWindow> {
@@ -323,10 +327,9 @@ fn overlay_window<'a>(app: &'a AppHandle, label: &str, params: Value) -> Webview
     builder(app, label, "overlay.html", params).title("Capture Selection").decorations(false).resizable(false)
         .always_on_top(true).skip_taskbar(true).shadow(false).visible_on_all_workspaces(true)
 }
-fn place_overlay(win: &WebviewWindow, g: &Grab) {
-    let (w, h) = g.image.dimensions();
+fn place_overlay(win: &WebviewWindow, g: &Screen) {
     let _ = win.set_position(PhysicalPosition::new(g.x, g.y));
-    let _ = win.set_size(PhysicalSize::new(w, h));
+    let _ = win.set_size(PhysicalSize::new(g.w, g.h));
     // Wayland ignores both and doesn't keep the window above the panels: filling the screen is the one way to cover it.
     if wayland_windows() { let _ = win.set_fullscreen(true); }
 }
@@ -342,70 +345,150 @@ fn warm_overlays(app: &AppHandle) {
         // Let the windows of the capture that just ended go first, and stay out of the way of saving it.
         std::thread::sleep(Duration::from_millis(500));
         let waiting = { let s = st(&app).session.lock().unwrap(); app.webview_windows().keys().filter(|l| l.starts_with("overlay-warm-") && !s.overlays.contains(l)).count() };
+        let mut loading = Vec::new();
         for m in app.available_monitors().unwrap_or_default().iter().skip(waiting) {
             if st(&app).session.lock().unwrap().busy { break; }
             let label = format!("overlay-warm-{}", uuid::Uuid::new_v4().simple());
-            match overlay_window(&app, &label, json!({})).build() {
-                Ok(win) => { let _ = win.set_position(*m.position()); let _ = win.set_size(*m.size()); }
+            // Not focused: this window is hidden, and must not take the keyboard from the one in use.
+            match overlay_window(&app, &label, json!({})).focused(false).build() {
+                Ok(win) => { let _ = win.set_position(*m.position()); let _ = win.set_size(*m.size()); loading.push(label); }
                 Err(e) => diag::log("error", &format!("A capture overlay couldn’t be prepared ahead of time: {e}")),
             }
         }
         WARMING.store(false, Relaxed);
+        // A page that never loads would count as waiting for ever, and every capture after it would have to start its
+        // own page from nothing. It's closed instead, so the next one is prepared afresh.
+        for _ in 0..100 {
+            { let s = st(&app).session.lock().unwrap(); loading.retain(|l| !s.warm.contains(l) && !s.overlays.contains(l)); }
+            loading.retain(|l| app.get_webview_window(l).is_some());
+            if loading.is_empty() { return; }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        diag::log("warning", "A capture overlay prepared ahead of time never loaded, so it was closed.");
+        for label in loading { if let Some(w) = app.get_webview_window(&label) { let _ = app.run_on_main_thread(move || { let _ = w.destroy(); }); } }
     });
 }
 
 /// Gives a waiting page this display. A page can't be trusted just because it loaded earlier, so it has to answer;
 /// if it doesn't, the capture goes on with a fresh page rather than leaving a blank window over the screen.
-fn warm_overlay(app: &AppHandle, g: &Grab, init: &Value) -> Option<(String, WebviewWindow)> {
+fn warm_overlay(app: &AppHandle, g: &Screen, init: &Value, generation: u64) -> Option<String> {
     // A page that has gone meanwhile is passed over, so a good one waiting under it is still used.
-    let label = loop {
+    let (label, win) = loop {
         let label = st(app).session.lock().unwrap().warm.pop()?;
-        if app.get_webview_window(&label).is_some() { break label; }
+        if let Some(win) = app.get_webview_window(&label) { break (label, win); }
     };
-    st(app).session.lock().unwrap().handing = Some(label.clone());
-    let win = app.get_webview_window(&label);
-    if let Some(win) = &win {
-        place_overlay(win, g);
-        let mut init = init.clone();
-        init["warm"] = json!(true);
-        let _ = app.emit_to(label.as_str(), "overlay:init", init);
-        for _ in 0..150 {
-            if st(app).session.lock().unwrap().handing.is_none() { return Some((label, win.clone())); }
-            std::thread::sleep(Duration::from_millis(2));
-        }
-        // On the main thread, and finished before going on: a webview destroyed from here while another is being built can leave both stuck.
-        let doomed = win.clone();
-        let _ = app.run_on_main_thread(move || { let _ = doomed.destroy(); });
-        for _ in 0..50 { if app.get_webview_window(&label).is_none() { break; } std::thread::sleep(Duration::from_millis(2)); }
+    {
+        let mut s = st(app).session.lock().unwrap();
+        if s.generation != generation || !s.busy { s.warm.push(label); return None; } // Cancelled: left for the next one.
+        s.handing = Some(label.clone());
+        // On the list before it's asked: it can have drawn, or failed to, before its answer is noticed here.
+        s.overlays.push(label.clone());
     }
-    st(app).session.lock().unwrap().handing = None;
+    place_overlay(&win, g);
+    let mut init = init.clone();
+    init["warm"] = json!(true);
+    let _ = app.emit_to(label.as_str(), "overlay:init", init);
+    for _ in 0..150 {
+        if st(app).session.lock().unwrap().handing.is_none() { return Some(label); }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    { let mut s = st(app).session.lock().unwrap(); s.handing = None; s.overlays.retain(|l| *l != label); s.drawn.retain(|l| *l != label); }
+    // On the main thread, and finished before going on: a webview destroyed from here while another is being built can leave both stuck.
+    let _ = app.run_on_main_thread(move || { let _ = win.destroy(); });
+    for _ in 0..50 { if app.get_webview_window(&label).is_none() { break; } std::thread::sleep(Duration::from_millis(2)); }
     None
 }
 
-fn start_selection(app: &AppHandle, purpose: &str, delay: u64, window_mode: bool) {
-    let (from_shortcut, generation) = {
+fn start_selection(app: &AppHandle, purpose: &str, delay: u64, window_mode: bool) { begin_selection(app, purpose, delay, window_mode, false); }
+
+/// How many overlays had to be shown without their page saying it was ready. The self-test expects none.
+static SHOWN_ANYWAY: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Whether this capture is still the one under way: it can be cancelled, and another begun, while it's still opening.
+fn under_way(app: &AppHandle, generation: u64) -> bool { let s = st(app).session.lock().unwrap(); s.busy && s.generation == generation }
+
+/// Lets go of a capture that hasn't got anywhere. Without this, a screen that never arrives leaves Still busy for good,
+/// answering every shortcut with "Finish the current capture". Waits on nothing but its own clock, so it works however
+/// stuck the rest is.
+fn give_up_if_stuck(app: &AppHandle, generation: u64) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(10));
+        let stuck = { let s = st(&app).session.lock().unwrap(); s.busy && s.generation == generation && !s.shown };
+        if !stuck { return; }
+        diag::log("error", "A capture got nowhere in 10 seconds and was given up.");
+        end_selection(&app);
+        notify(&app, "Capture failed", "Still couldn’t read the screen in time. Try again.");
+    });
+}
+
+/// Takes the capture for something with no overlay (the whole screen, the previous area, a timed one), or None when
+/// one is already under way. `release` ends it, and answers whether it still was this one's to end.
+fn claim(app: &AppHandle) -> Option<u64> {
+    let mut s = st(app).session.lock().unwrap();
+    if occupied(&s) { return None; }
+    s.busy = true; s.shown = false; s.generation += 1;
+    Some(s.generation)
+}
+fn release(app: &AppHandle, generation: u64) -> bool {
+    let mut s = st(app).session.lock().unwrap();
+    if s.generation != generation { return false; }
+    s.busy = false;
+    true
+}
+
+/// A display and where it is, in physical pixels.
+struct Screen { id: u32, x: i32, y: i32, w: u32, h: u32 }
+impl Screen {
+    fn holds(&self, p: PhysicalPosition<f64>) -> bool { p.x >= self.x as f64 && p.x < (self.x + self.w as i32) as f64 && p.y >= self.y as f64 && p.y < (self.y + self.h as i32) as f64 }
+}
+
+/// The overlay's pictures are named for their capture, so one that's ending never touches the next one's.
+fn picture_prefix(generation: u64) -> String { format!("still-overlay-{}-{generation}-", std::process::id()) }
+fn remove_pictures(generation: u64) {
+    let prefix = picture_prefix(generation);
+    for entry in std::fs::read_dir(private_temp()).into_iter().flatten().flatten() {
+        if entry.file_name().to_string_lossy().starts_with(&prefix) { let _ = std::fs::remove_file(entry.path()); }
+    }
+}
+
+fn begin_selection(app: &AppHandle, purpose: &str, delay: u64, window_mode: bool, from_shortcut: bool) {
+    let generation = {
         let mut s = st(app).session.lock().unwrap();
+        // The shortcut pressed again while the overlay opens or is up: bring it forward rather than complain.
+        if s.selecting {
+            let front = if s.shown { s.focus_overlay.clone() } else { None };
+            drop(s);
+            if let Some(label) = front { show_overlay(app, &label); }
+            return;
+        }
         if occupied(&s) { drop(s); notify(app, "Still", "Finish the current capture or recording first."); return; }
-        s.busy = true; s.purpose = purpose.to_string(); s.generation += 1; s.timer = 0;
-        (s.from_shortcut, s.generation)
+        s.busy = true; s.selecting = true; s.shown = false; s.drawn.clear(); s.purpose = purpose.to_string(); s.generation += 1; s.timer = 0;
+        s.generation
     };
     let app = app.clone();
     let purpose = purpose.to_string();
     std::thread::spawn(move || {
-        if delay > 0 && !countdown(&app, delay) { end_selection(&app); return; }
+        if delay > 0 && !countdown(&app, delay) { if under_way(&app, generation) { end_selection(&app); } return; }
+        { st(&app).session.lock().unwrap().began = Some(std::time::Instant::now()); }
+        // First of all, before anything that waits on the system or on Still's own main thread.
+        give_up_if_stuck(&app, generation);
+        // Escape works from before the screen is read, so a slow one can still be cancelled.
+        watch_escape(&app);
         let floating = hide_floating(&app, true);
         // The overlay shows a frozen picture, so the icons only need to be gone for the grab itself.
         let _icons = desktop::hide(&app);
         // Floating windows take a moment to leave the screen, and so does a tray menu or the desktop icons. A shortcut with nothing to clear has nothing to wait for.
         if floating || !from_shortcut || _icons.is_some() { std::thread::sleep(Duration::from_millis(80)); }
-        let grabs = match capture::grab_all() { Ok(g) => g, Err(e) => { end_selection(&app); notify(&app, "Capture failed", &e); return; } };
-        // Escape works from the moment the first overlay can appear, not only once they all have.
-        watch_escape(&app);
+        let result = capture::grab_all();
+        // Cancelled, and perhaps begun again, while the screen was being read: this one stops here and touches nothing.
+        if !under_way(&app, generation) { return; }
+        let grabs = match result { Ok(g) => g, Err(e) => { end_selection(&app); notify(&app, "Capture failed", &e); return; } };
         let factor = grabs.first().map(|g| g.factor).unwrap_or(1.0);
         let found = app.cursor_position().ok();
         let cursor = found.unwrap_or(PhysicalPosition::new(0.0, 0.0));
-        // Where the pointer is, for the page: a new window hears nothing of the mouse until it moves, so without this
-        // window selection would hide the pointer with nothing drawn in its place. Wayland doesn't say where it is.
+        // Where the pointer is, for the page: a new window hears nothing of the mouse until it moves, and window
+        // selection should light up the window under it straight away. Wayland doesn't say where it is.
         let pointer_known = found.is_some() && !is_wayland();
         let last = setting(&app, "lastSelection");
         let remember = setting(&app, "rememberSelection").as_bool().unwrap_or(false);
@@ -420,64 +503,74 @@ fn start_selection(app: &AppHandle, purpose: &str, delay: u64, window_mode: bool
             let pictures: Vec<Vec<(u32, u32, Vec<u8>)>> = jobs.into_iter().map(|job| job.join().unwrap_or_default()).collect();
             (pictures, listing.join().unwrap_or_default())
         });
+        let screens: Vec<Screen> = grabs.iter().map(|g| { let (w, h) = g.image.dimensions(); Screen { id: g.id, x: g.x, y: g.y, w, h } }).collect();
+        // Kept before the first overlay shows: a quick click on it can choose an area while the others are still opening.
+        {
+            let mut s = st(&app).session.lock().unwrap();
+            if s.generation != generation || !s.busy { return; }
+            s.grabs = grabs;
+        }
         let mut labels = Vec::new();
-        for (i, g) in grabs.iter().enumerate() {
+        for (i, g) in screens.iter().enumerate() {
+            if !under_way(&app, generation) { break; }
             let parts: Vec<Value> = pictures[i].iter().enumerate().map(|(k, (y, rows, bytes))| {
-                let file = temp.join(format!("still-overlay-{}-{}-{}.jpg", std::process::id(), i, k));
-                let _ = std::fs::write(&file, bytes);
+                let file = temp.join(format!("{}{i}-{k}.jpg", picture_prefix(generation)));
+                if let Err(e) = std::fs::write(&file, bytes) { diag::log("error", &format!("The picture of the screen couldn’t be written: {e}")); }
                 json!({ "path": file, "y": y, "h": rows })
             }).collect();
-            let (w, h) = g.image.dimensions();
+            let (w, h) = (g.w, g.h);
             let mine: Vec<Value> = windows.iter().filter(|r| r.x < (g.x + w as i32) as f64 && r.y < (g.y + h as i32) as f64 && r.x + r.w > g.x as f64 && r.y + r.h > g.y as f64)
                 .map(|r| json!({ "id": r.id, "x": r.x - g.x as f64, "y": r.y - g.y as f64, "w": r.w, "h": r.h,
                     "parts": r.parts.iter().map(|p| json!({ "x": p.x - g.x as f64, "y": p.y - g.y as f64, "w": p.w, "h": p.h })).collect::<Vec<_>>() })).collect();
-            let under_cursor = cursor.x >= g.x as f64 && cursor.x < (g.x + w as i32) as f64 && cursor.y >= g.y as f64 && cursor.y < (g.y + h as i32) as f64;
+            let under_cursor = g.holds(cursor);
             let init = json!({
                 "displayId": g.id, "purpose": purpose, "windowMode": window_mode && !mine.is_empty(), "canSelectWindows": !mine.is_empty(), "wayland": is_wayland(), "canScroll": scroll::supported(),
                 "imageParts": parts, "imageWidth": w, "imageHeight": h, "windows": mine,
                 "crosshair": setting(&app, "crosshair"), "magnifier": setting(&app, "magnifier"), "adjust": setting(&app, "adjustAreaBeforeCapture").as_bool().unwrap_or(false),
                 "last": if remember && last["displayId"] == json!(g.id) { last["rect"].clone() } else { Value::Null },
                 "pointer": if under_cursor && pointer_known { json!({ "x": cursor.x - g.x as f64, "y": cursor.y - g.y as f64 }) } else { Value::Null },
-                "primary": under_cursor || (i == 0 && !grabs.iter().any(|o| { let (ow, oh) = o.image.dimensions(); cursor.x >= o.x as f64 && cursor.x < (o.x + ow as i32) as f64 && cursor.y >= o.y as f64 && cursor.y < (o.y + oh as i32) as f64 }))
+                "primary": under_cursor || (i == 0 && !screens.iter().any(|o| o.holds(cursor)))
             });
-            let (label, built) = match warm_overlay(&app, g, &init) {
-                Some((label, win)) => (label, Ok(win)),
+            let label = match warm_overlay(&app, g, &init, generation) {
+                Some(label) => label,
                 None => {
                     // Named for this capture, so a cancelled one still closing its windows never closes this one's.
                     let label = format!("overlay-{generation}-{i}");
-                    if let Some(old) = app.get_webview_window(&label) { let _ = old.destroy(); }
-                    let built = overlay_window(&app, &label, json!({ "init": init })).build();
-                    if let Ok(win) = &built { place_overlay(win, g); }
-                    if let Err(e) = &built { diag::log("error", &format!("The capture overlay for display {} couldn’t be opened: {e}", i + 1)); }
-                    (label, built)
+                    // On the list before it's built: its page can answer before the build comes back.
+                    {
+                        let mut s = st(&app).session.lock().unwrap();
+                        if s.generation != generation || !s.busy { break; }
+                        s.overlays.push(label.clone());
+                    }
+                    match overlay_window(&app, &label, json!({ "init": init })).build() {
+                        Ok(win) => place_overlay(&win, g),
+                        Err(e) => {
+                            diag::log("error", &format!("The capture overlay for display {} couldn’t be opened: {e}", i + 1));
+                            st(&app).session.lock().unwrap().overlays.retain(|l| *l != label);
+                            continue;
+                        }
+                    }
+                    label
                 }
             };
-            if built.is_ok() {
-                // Shown by overlay_drawn once its page has the picture on it. Once this capture has been cancelled
-                // (and perhaps a new one started) its windows are only closed below, never handed to the new one.
-                let current = {
-                    let mut s = st(&app).session.lock().unwrap();
-                    let current = s.generation == generation && s.busy;
-                    if current {
-                        s.unshown.push(label.clone());
-                        if under_cursor { s.focus_overlay = Some(label.clone()); }
-                    }
-                    current
-                };
-                labels.push(label);
-                if !current { break; }
-            }
+            // Shown by overlay_drawn once its page has the picture on it, or here if the page was quicker than this.
+            // Once this capture has been cancelled (and perhaps a new one started) its windows are only closed below.
+            let drawn = {
+                let mut s = st(&app).session.lock().unwrap();
+                if s.generation != generation || !s.busy { None } else {
+                    if under_cursor { s.focus_overlay = Some(label.clone()); }
+                    match s.drawn.iter().position(|l| *l == label) { Some(at) => { s.drawn.remove(at); Some(true) } None => { s.unshown.push(label.clone()); Some(false) } }
+                }
+            };
+            if drawn == Some(true) { show_overlay(&app, &label); }
+            labels.push(label);
+            if drawn.is_none() { break; }
         }
-        let cancelled = {
-            let mut s = st(&app).session.lock().unwrap();
-            let cancelled = s.generation != generation || !s.busy;
-            if !cancelled { s.grabs = grabs; s.overlays = labels.clone(); }
-            cancelled
-        };
         // Cancelled while the overlays were being built (Escape on one that had already appeared): nothing else may
         // stay on screen, or a frozen picture would sit over everything with nothing left to close it.
-        if cancelled {
+        if !under_way(&app, generation) {
             for l in labels { if let Some(w) = app.get_webview_window(&l) { let _ = w.destroy(); } }
+            remove_pictures(generation);
             return;
         }
         // Not one overlay could be opened: say so and let go of the capture, rather than leave it waiting invisibly
@@ -487,19 +580,25 @@ fn start_selection(app: &AppHandle, purpose: &str, delay: u64, window_mode: bool
             notify(&app, "Capture failed", "The capture overlay couldn’t be opened.");
             return;
         }
-        // A page that never says it has drawn (a picture that fails to load) is shown anyway, so the capture isn't stuck invisible.
+        // A page that never says it has drawn is shown anyway, so the capture isn't stuck invisible.
         std::thread::sleep(Duration::from_millis(800));
         let late: Vec<String> = { let mut s = st(&app).session.lock().unwrap(); if s.generation != generation { vec![] } else { std::mem::take(&mut s.unshown) } };
-        for label in late { show_overlay(&app, &label); }
+        for label in late { SHOWN_ANYWAY.fetch_add(1, std::sync::atomic::Ordering::SeqCst); diag::log("warning", "A capture overlay never said it was ready, so it was shown without waiting any longer."); show_overlay(&app, &label); }
     });
 }
 /// Puts an overlay on screen, with the keyboard if the pointer is on its display.
 fn show_overlay(app: &AppHandle, label: &str) {
     let Some(win) = app.get_webview_window(label) else { return };
-    let focus = st(app).session.lock().unwrap().focus_overlay.as_deref() == Some(label);
+    let (focus, began) = {
+        let mut s = st(app).session.lock().unwrap();
+        if !s.overlays.iter().any(|l| l == label) { return; } // Cancelled just now.
+        s.shown = true;
+        (s.focus_overlay.as_deref() == Some(label), s.began.take())
+    };
     let _ = win.show();
+    if let Some(took) = began.map(|b| b.elapsed()).filter(|t| t.as_millis() > 600) { diag::log("info", &format!("The capture overlay took {} ms to appear.", took.as_millis())); }
     if focus {
-        take_focus(&win);
+        let _ = win.set_focus();
         // The page may not be ready for keys on the first try; a second attempt a moment later is cheap.
         let win = win.clone();
         std::thread::spawn(move || { std::thread::sleep(Duration::from_millis(60)); let _ = win.set_focus(); });
@@ -509,7 +608,14 @@ fn show_overlay(app: &AppHandle, label: &str) {
 #[tauri::command]
 async fn overlay_drawn(app: AppHandle, window: tauri::Window) {
     let label = window.label().to_string();
-    let waiting = { let mut s = st(&app).session.lock().unwrap(); let found = s.unshown.iter().position(|l| *l == label); found.map(|i| s.unshown.remove(i)).is_some() };
+    let waiting = {
+        let mut s = st(&app).session.lock().unwrap();
+        match s.unshown.iter().position(|l| *l == label) {
+            Some(at) => { s.unshown.remove(at); true }
+            // Quicker than the capture itself, which shows it as soon as it gets there (see begin_selection).
+            None => { if s.overlays.contains(&label) && !s.drawn.contains(&label) { s.drawn.push(label.clone()); } false }
+        }
+    };
     if waiting { show_overlay(&app, &label); }
 }
 
@@ -549,15 +655,17 @@ fn countdown(app: &AppHandle, seconds: u64) -> bool {
 async fn countdown_cancel() { COUNTDOWN_CANCELLED.store(true, std::sync::atomic::Ordering::SeqCst); }
 
 fn end_selection(app: &AppHandle) {
+    // Still is free again before anything else, so nothing below can leave it busy.
+    let (labels, ended) = {
+        let mut s = st(app).session.lock().unwrap();
+        let ended = s.generation;
+        s.busy = false; s.selecting = false; s.shown = false; s.generation += 1; s.grabs.clear(); s.unshown.clear(); s.drawn.clear(); s.focus_overlay = None;
+        (std::mem::take(&mut s.overlays), ended)
+    };
     unwatch_escape(app);
-    let labels = { let mut s = st(app).session.lock().unwrap(); s.busy = false; s.generation += 1; s.grabs.clear(); s.unshown.clear(); s.focus_overlay = None; std::mem::take(&mut s.overlays) };
-    // The overlay's frozen pictures of every screen aren't needed once the selection is over.
-    // Only the files that are there: trying every possible name was 256 file calls each time.
-    let prefix = format!("still-overlay-{}-", std::process::id());
-    for entry in std::fs::read_dir(private_temp()).into_iter().flatten().flatten() {
-        if entry.file_name().to_string_lossy().starts_with(&prefix) { let _ = std::fs::remove_file(entry.path()); }
-    }
     for l in labels { if let Some(w) = app.get_webview_window(&l) { let _ = w.destroy(); } }
+    // The overlay's frozen pictures of every screen aren't needed once the selection is over.
+    remove_pictures(ended);
     hide_floating(app, false);
     warm_overlays(app);
 }
@@ -581,9 +689,10 @@ fn finish_selection(app: &AppHandle, payload: Value) {
         if setting(app, "rememberSelection").as_bool().unwrap_or(false) && payload["windowId"].is_null() {
             st(app).settings.lock().unwrap().update(&json!({ "lastSelection": { "displayId": display, "rect": payload["rect"] } }));
         }
-        { st(app).session.lock().unwrap().busy = true; }
+        let Some(generation) = claim(app) else { return }; // Another capture has begun meanwhile.
         let go = countdown(app, delay);
         let fresh = if go {
+            give_up_if_stuck(app, generation);
             let floating = hide_floating(app, true);
             let icons = desktop::hide(app);
             if floating || icons.is_some() { std::thread::sleep(Duration::from_millis(80)); }
@@ -591,8 +700,7 @@ fn finish_selection(app: &AppHandle, payload: Value) {
             drop(icons); hide_floating(app, false);
             result.ok().and_then(|grabs| grabs.into_iter().find(|g| g.id == display))
         } else { None };
-        { st(app).session.lock().unwrap().busy = false; }
-        if !go { return; }
+        if !release(app, generation) || !go { return; }
         let Some(fresh) = fresh else { notify(app, "Capture failed", "The screen couldn’t be captured after the countdown."); return; };
         previous::remember(app, &payload, &fresh);
         complete_image(app, capture::crop(&fresh.image, x, y, w, h), purpose == "text");
@@ -609,17 +717,14 @@ fn finish_selection(app: &AppHandle, payload: Value) {
 }
 
 fn capture_fullscreen(app: &AppHandle) {
-    {
-        let mut s = st(app).session.lock().unwrap();
-        if occupied(&s) { return; }
-        s.busy = true;
-    }
+    let Some(generation) = claim(app) else { return };
+    give_up_if_stuck(app, generation);
     hide_floating(app, true);
     let icons = desktop::hide(app);
     std::thread::sleep(Duration::from_millis(120));
     let result = capture::grab_all();
     drop(icons);
-    { st(app).session.lock().unwrap().busy = false; }
+    if !release(app, generation) { return; } // Given up on already.
     hide_floating(app, false);
     match result {
         Ok(grabs) => {
@@ -648,10 +753,24 @@ fn copy_image(app: &AppHandle, image: &RgbaImage) -> Result<(), String> {
 fn copy_image(_app: &AppHandle, image: &RgbaImage) -> Result<(), String> {
     let png = capture::png(image);
     let dib = capture::dibv5(image);
-    let _open = clipboard_win::Clipboard::new_attempts(10).map_err(|e| format!("The clipboard is busy: {e}"))?;
-    clipboard_win::raw::empty().map_err(|e| e.to_string())?;
-    if let Some(format) = clipboard_win::register_format("PNG") { let _ = clipboard_win::raw::set_without_clear(format.get(), &png); }
-    clipboard_win::raw::set_without_clear(17 /* CF_DIBV5 */, &dib).map_err(|e| e.to_string())
+    let _mine = clipboard::hold();
+    let put = || -> Result<(), String> {
+        let _open = clipboard_win::Clipboard::new_attempts(10).map_err(|e| format!("The clipboard is busy: {e}"))?;
+        clipboard_win::raw::empty().map_err(|e| e.to_string())?;
+        if let Some(format) = clipboard_win::register_format("PNG") { let _ = clipboard_win::raw::set_without_clear(format.get(), &png); }
+        clipboard_win::raw::set_without_clear(17 /* CF_DIBV5 */, &dib).map_err(|e| e.to_string())
+    };
+    // Another app can take the clipboard partway through; the whole of it is done again.
+    let mut result = put();
+    for _ in 0..4 { if result.is_ok() { break; } std::thread::sleep(Duration::from_millis(60)); result = put(); }
+    result
+}
+/// Puts text on the clipboard, never at the same moment as Still's own Clipboard History is reading it.
+fn copy_text(app: &AppHandle, text: String) -> Result<(), String> {
+    let _mine = clipboard::hold();
+    let mut result = app.clipboard().write_text(text.clone());
+    for _ in 0..4 { if result.is_ok() { break; } std::thread::sleep(Duration::from_millis(60)); result = app.clipboard().write_text(text.clone()); }
+    result.map_err(|e| e.to_string())
 }
 
 fn complete_image(app: &AppHandle, image: RgbaImage, text: bool) {
@@ -956,7 +1075,15 @@ const ACTIONS: [(&str, &str); 11] = [("allInOne", "Capture Bar"), ("area", "Capt
     ("text", "Capture Text (OCR)"), ("record", "Record Screen"), ("history", "Open Capture History"), ("restore", "Restore Last Capture"),
     ("clipboard", "Clipboard History")];
 
-fn run_action(app: &AppHandle, action: &str) {
+fn run_action(app: &AppHandle, action: &str) { run_action_from(app, action, false); }
+/// Runs an action on a thread of its own. From the thread that hears shortcuts (and a second Still starting) it must be
+/// this one: opening a window there while another is still being built locks both, and with them the whole app.
+fn run_action_apart(app: &AppHandle, action: &str, shortcut: bool) {
+    let (app, action) = (app.clone(), action.to_string());
+    std::thread::spawn(move || run_action_from(&app, &action, shortcut));
+}
+fn run_action_from(app: &AppHandle, action: &str, shortcut: bool) {
+    let start_selection = |app: &AppHandle, purpose: &str, delay: u64, window_mode: bool| begin_selection(app, purpose, delay, window_mode, shortcut);
     match action {
         "area" | "allInOne" => start_selection(app, "screenshot", 0, false),
         "window" => start_selection(app, "screenshot", 0, true),
@@ -979,7 +1106,10 @@ fn run_action(app: &AppHandle, action: &str) {
     }
 }
 
-fn register_shortcuts(app: &AppHandle) {
+/// On the main thread, where shortcuts are heard: clearing them from another thread waits for this one, and a shortcut
+/// pressed in that moment waited for the clearing, so neither ever finished.
+fn register_shortcuts(app: &AppHandle) { let handle = app.clone(); let _ = app.run_on_main_thread(move || register_shortcuts_now(&handle)); }
+fn register_shortcuts_now(app: &AppHandle) {
     let gs = app.global_shortcut();
     let _ = gs.unregister_all();
     let shortcuts = setting(app, "shortcuts");
@@ -988,11 +1118,7 @@ fn register_shortcuts(app: &AppHandle) {
         let Some(accel) = shortcuts[action].as_str().filter(|s| !s.is_empty()) else { continue };
         let action = action.to_string();
         let ok = gs.on_shortcut(accel, move |app, _shortcut, event| {
-            if event.state == ShortcutState::Pressed {
-                st(app).session.lock().unwrap().from_shortcut = true;
-                run_action(app, &action);
-                st(app).session.lock().unwrap().from_shortcut = false;
-            }
+            if event.state == ShortcutState::Pressed { run_action_apart(app, &action, true); }
         });
         if ok.is_err() { failed.push(action_key(accel, &shortcuts)); }
     }
@@ -1157,7 +1283,8 @@ fn open_image_file(app: &AppHandle, path: &Path, using: ImageUse) {
         ImageUse::Edit => {
             let (w, h) = image.dimensions();
             let title = path.file_stem().map(|s| s.to_string_lossy().to_string());
-            let item = match st(app).library.lock().unwrap().add(&capture::png(&image), "screenshot", "png", title, w, h) {
+            let bytes = capture::png(&image); // Before the library is locked: encoding a big picture with it locked held up every window.
+            let item = match st(app).library.lock().unwrap().add(&bytes, "screenshot", "png", title, w, h) {
                 Ok(item) => item, Err(e) => { notify(app, "Couldn’t add the image", &e); return; }
             };
             open_editor(app, Some(&item.id), false);
@@ -1337,19 +1464,28 @@ async fn settings_choose_folder(app: AppHandle) -> Option<String> {
 }
 #[tauri::command]
 async fn shortcuts_pause(app: AppHandle, paused: bool) {
-    if paused {
-        let _ = app.global_shortcut().unregister_all();
+    if !paused { register_shortcuts(&app); return; }
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || { // As in register_shortcuts.
+        let _ = handle.global_shortcut().unregister_all();
         // Recording a shortcut never takes Escape from a capture that is open.
-        if WATCHING_ESCAPE.load(std::sync::atomic::Ordering::SeqCst) { watch_escape(&app); }
-    } else { register_shortcuts(&app); }
+        if WATCHING_ESCAPE.load(std::sync::atomic::Ordering::SeqCst) { watch_escape(&handle); }
+    });
 }
 
 #[tauri::command]
-async fn overlay_done(app: AppHandle, payload: Value) { let a = app.clone(); std::thread::spawn(move || finish_selection(&a, payload)); }
+async fn overlay_done(app: AppHandle, window: tauri::Window, payload: Value) { if is_overlay(&app, &window) { std::thread::spawn(move || finish_selection(&app, payload)); } }
+/// `reason` is given when the page couldn't go on, rather than the user changing their mind.
 #[tauri::command]
-async fn overlay_cancel(app: AppHandle) { end_selection(&app); }
+async fn overlay_cancel(app: AppHandle, window: tauri::Window, reason: Option<String>) {
+    if !is_overlay(&app, &window) { return; }
+    end_selection(&app);
+    if let Some(reason) = reason { diag::log("error", &format!("The capture overlay gave up: {reason}")); notify(&app, "Capture failed", &reason); }
+}
+/// Whether this window belongs to the capture on screen. One left from a capture that has ended must not end the next.
+fn is_overlay(app: &AppHandle, window: &tauri::Window) -> bool { st(app).session.lock().unwrap().overlays.iter().any(|l| l == window.label()) }
 #[tauri::command]
-async fn overlay_fullscreen(app: AppHandle, display_id: u32) { blocking(move || overlay_fullscreen_now(app, display_id)).await }
+async fn overlay_fullscreen(app: AppHandle, window: tauri::Window, display_id: u32) { if is_overlay(&app, &window) { blocking(move || overlay_fullscreen_now(app, display_id)).await } }
 fn overlay_fullscreen_now(app: AppHandle, display_id: u32) {
     let (grab, text) = { let mut s = st(&app).session.lock().unwrap(); (std::mem::take(&mut s.grabs).into_iter().find(|g| g.id == display_id), s.purpose == "text") };
     end_selection(&app);
@@ -1385,7 +1521,12 @@ async fn overlay_purpose(app: AppHandle, purpose: String) {
     broadcast(&app, "overlay:purpose", json!(purpose));
 }
 #[tauri::command]
-async fn overlay_window_mode(app: AppHandle, on: bool) { broadcast(&app, "overlay:windowMode", json!(on)); }
+async fn overlay_window_mode(app: AppHandle, window: tauri::Window, on: bool) {
+    // To the other displays only. Sent back to the page it came from, a quick tap of Space could arrive in the wrong
+    // order and leave it stuck in window selection.
+    let others: Vec<String> = st(&app).session.lock().unwrap().overlays.iter().filter(|l| *l != window.label()).cloned().collect();
+    for label in others { let _ = app.emit_to(label.as_str(), "overlay:windowMode", on); }
+}
 /// A waiting page reports in twice: once when it has loaded, and again when it has been given a screen.
 #[tauri::command]
 async fn overlay_ready(app: AppHandle, window: tauri::Window) {
@@ -1402,7 +1543,7 @@ async fn overlay_color(app: AppHandle, hex: String) -> Result<(), String> {
     let valid = hex.len() == 7 && hex.starts_with('#') && hex[1..].chars().all(|c| c.is_ascii_hexdigit());
     if !valid { return Err("That isn’t a colour.".into()); }
     let hex = hex.to_uppercase();
-    let _ = app.clipboard().write_text(hex.clone());
+    copy_text(&app, hex.clone())?;
     let recent: Vec<Value> = setting(&app, "recentColors").as_array().cloned().unwrap_or_default();
     let mut list = vec![json!(hex)];
     list.extend(recent.into_iter().filter(|c| c.as_str().map(|s| !s.eq_ignore_ascii_case(&hex)).unwrap_or(false)).take(9));
@@ -1494,7 +1635,7 @@ async fn library_delete(app: AppHandle, id: String) -> Result<(), String> {
 async fn library_copy(app: AppHandle, id: String) -> Result<(), String> { blocking(move || library_copy_now(app, id)).await }
 fn library_copy_now(app: AppHandle, id: String) -> Result<(), String> {
     let (file, kind) = { let lib = st(&app).library.lock().unwrap(); let item = lib.get(&id).ok_or("Missing capture")?; (lib.file(&item), item.kind) };
-    if kind == "recording" { return app.clipboard().write_text(file.to_string_lossy().to_string()).map_err(|e| e.to_string()); }
+    if kind == "recording" { return copy_text(&app, file.to_string_lossy().to_string()); }
     let image = std::fs::read(&file).ok().and_then(|b| capture::decode(&b)).ok_or("Couldn’t read the capture")?;
     copy_image(&app, &image)
 }
@@ -1752,7 +1893,8 @@ async fn connector_call(app: &AppHandle, name: &str, args: &Value) -> Value {
             let n = args["display"].as_u64().unwrap_or(1).max(1) as usize;
             let Some(grab) = grabs.get(n - 1).or(grabs.first()) else { return mcp::text_result("No display to capture.", true) };
             let (w, h) = grab.image.dimensions();
-            let item = match st(app).library.lock().unwrap().add(&capture::png(&grab.image), "screenshot", "png", None, w, h) { Ok(i) => i, Err(e) => return mcp::text_result(&e, true) };
+            let bytes = capture::png(&grab.image);
+            let item = match st(app).library.lock().unwrap().add(&bytes, "screenshot", "png", None, w, h) { Ok(i) => i, Err(e) => return mcp::text_result(&e, true) };
             make_thumb(app, &item); broadcast(app, "library:changed", Value::Null);
             json!({ "content": [{ "type": "text", "text": format!("Screenshot saved in Still as “{}” (id {}), {w} × {h}, display {} of {}.", item.title, item.id, n.min(grabs.len()), grabs.len()) }, image_for_claude(&grab.image)], "isError": false })
         }
@@ -1854,7 +1996,8 @@ fn library_combine_now(app: AppHandle, ids: Vec<String>, vertical: bool) -> Resu
     let joined = combine::combine(&images, vertical);
     let (w, h) = joined.dimensions();
     let title = format!("Combined {} screenshots", images.len());
-    let item = st(&app).library.lock().unwrap().add(&capture::png(&joined), "screenshot", "png", Some(title), w, h)?;
+    let bytes = capture::png(&joined);
+    let item = st(&app).library.lock().unwrap().add(&bytes, "screenshot", "png", Some(title), w, h)?;
     broadcast(&app, "library:changed", Value::Null);
     let a = app.clone();
     let _ = app.run_on_main_thread(move || open_editor(&a, Some(&item.id), false));
@@ -2099,7 +2242,7 @@ fn ocr_result_now(app: AppHandle, window: tauri::Window, text: String, error: Op
     if let Some(e) = error.filter(|_| codes.is_empty()) { notify(&app, "Text recognition failed", &e); return; }
     let text = qr::with_text(&text, &codes);
     if text.is_empty() { notify(&app, "No text found", "Try selecting a larger area with clearer text."); return; }
-    let _ = app.clipboard().write_text(text.clone());
+    if let Err(e) = copy_text(&app, text.clone()) { notify(&app, "Couldn’t copy the text", &e); return; }
     notify(&app, "Text copied", &text.chars().take(120).collect::<String>());
 }
 
@@ -2453,7 +2596,8 @@ fn video_image_save_bytes(app: AppHandle, bytes: Vec<u8>, title: String, open: b
     let image = capture::decode(&bytes).ok_or("Bad image")?;
     let (w, h) = image.dimensions();
     let title = title.trim().chars().take(120).collect::<String>();
-    let item = st(&app).library.lock().unwrap().add(&capture::png(&image), "screenshot", "png", if title.is_empty() { None } else { Some(title) }, w, h)?;
+    let bytes = capture::png(&image);
+    let item = st(&app).library.lock().unwrap().add(&bytes, "screenshot", "png", if title.is_empty() { None } else { Some(title) }, w, h)?;
     let _ = copy_image(&app, &image);
     broadcast(&app, "library:changed", Value::Null);
     if open { let (a, id) = (app.clone(), item.id.clone()); let _ = app.run_on_main_thread(move || open_editor(&a, Some(&id), false)); }
@@ -2550,8 +2694,12 @@ fn self_test(app: AppHandle, dir: PathBuf) {
             log("editorFromHistory", json!(app.get_webview_window(&format!("editor-{}", item.id)).is_some()));
             if let Some(e) = app.get_webview_window(&format!("editor-{}", item.id)) { let _ = e.close(); }
         }
+        let asked = std::time::Instant::now();
         start_selection(&app, "screenshot", 0, false);
+        while asked.elapsed().as_secs() < 10 && !st(&app).session.lock().unwrap().shown { wait(5); }
+        log("overlayMs", json!(asked.elapsed().as_millis() as u64));
         wait(3000);
+        log("overlaySaidReady", json!(SHOWN_ANYWAY.load(std::sync::atomic::Ordering::SeqCst) == 0));
         let overlays = st(&app).session.lock().unwrap().overlays.clone();
         log("overlayWindows", json!(overlays.len()));
         log("overlayPreWarmed", json!(overlays.iter().any(|l| l.starts_with("overlay-warm-"))));
@@ -2655,14 +2803,14 @@ fn self_test(app: AppHandle, dir: PathBuf) {
 
 fn run_args(app: &AppHandle, args: &[String]) -> bool {
     if let Some((path, using)) = image_argument(args) {
-        // Windows and the file manager start Still for this, so it may be the first window it shows.
+        // On a thread of its own: reading a large photo on the main one froze every window, the tray and the shortcuts.
         let app = app.clone();
-        let _ = app.clone().run_on_main_thread(move || open_image_file(&app, &path, using));
+        std::thread::spawn(move || open_image_file(&app, &path, using));
         return true;
     }
     let action = args.iter().find_map(|a| a.strip_prefix("--capture=").map(|s| s.to_string()))
         .or_else(|| if args.iter().any(|a| a == "--capture") { args.iter().find(|a| ACTIONS.iter().any(|(k, _)| k == a)).cloned() } else { None });
-    match action { Some(a) if ACTIONS.iter().any(|(k, _)| *k == a) => { run_action(app, &a); true } _ => false }
+    match action { Some(a) if ACTIONS.iter().any(|(k, _)| *k == a) => { run_action_apart(app, &a, false); true } _ => false }
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -2677,7 +2825,7 @@ pub fn run() {
     }
     tauri::Builder::default()
         .on_window_event(|window, event| if let tauri::WindowEvent::Destroyed = event { window_gone(window.app_handle(), window.label()); })
-        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| { if !run_args(app, &args) { open_settings(app, None); } }))
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| { if !run_args(app, &args) { let app = app.clone(); std::thread::spawn(move || open_settings(&app, None)); } }))
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_dialog::init())

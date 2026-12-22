@@ -49,6 +49,16 @@ final class PreviewAndEncodingTests: XCTestCase {
         let other = image(width: 900, height: 600, transparent: true)
         XCTAssertEqual(pixels(try ImageRenderer.preview(other, marks: marks, cache: cache)), pixels(try ImageRenderer.preview(other, marks: marks)))
     }
+    /// A page with every line blurred has more marks than the cache used to hold, and a dragged one passes through
+    /// hundreds of positions: one finished region is kept per mark either way.
+    func testPreviewCacheKeepsOneRegionPerMark() throws {
+        let source = image(width: 600, height: 600), cache = PreviewCache()
+        let lines = (0..<80).map { Mark(tool: .pixelate, points: [.init(x: 10, y: Double($0)*7), .init(x: 200, y: Double($0)*7 + 6)], width: 6) }
+        _ = try ImageRenderer.preview(source, marks: lines, cache: cache)
+        XCTAssertEqual(cache.patchCount, 80)
+        for step in 0..<100 { _ = try ImageRenderer.preview(source, marks: [lines[0].moved(dx: Double(step), dy: 0)], cache: cache) }
+        XCTAssertEqual(cache.patchCount, 1)
+    }
     func testPreviewFromAReadyMadeBaseMatchesTheFullPreview() throws {
         let source = image(width: 900, height: 600)
         let marks = [Mark(tool: .arrow, points: [.init(x: 30, y: 500), .init(x: 700, y: 120)], width: 7), Mark(tool: .blur, points: [.init(x: 40, y: 40), .init(x: 300, y: 260)], width: 8)]

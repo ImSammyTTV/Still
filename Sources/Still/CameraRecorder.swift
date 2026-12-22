@@ -40,6 +40,8 @@ final class CameraRecorder: NSObject, AVCaptureFileOutputRecordingDelegate, @unc
         try await withCheckedThrowingContinuation { continuation in
             queue.async {
                 guard self.output.isRecording else { self.session.stopRunning(); if let completed = self.completed { continuation.resume(with: completed.map { Optional($0) }); self.completed = nil } else { continuation.resume(returning: nil) }; return }
+                // Asked twice (the recording failed while it was stopping): the first asker is answered, not left waiting.
+                if let earlier = self.finish { self.finish = nil; earlier.resume(returning: nil) }
                 self.finish = continuation; self.output.stopRecording()
             }
         }

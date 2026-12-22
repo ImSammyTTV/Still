@@ -8,7 +8,7 @@
   const commands = {
     'settings:get': ['settings_get'], 'settings:set': ['settings_set', 'patch'], 'settings:reset': ['settings_reset', 'key'],
     'settings:chooseFolder': ['settings_choose_folder'], 'shortcuts:pause': ['shortcuts_pause', 'paused'],
-    'overlay:done': ['overlay_done', 'payload'], 'overlay:cancel': ['overlay_cancel'], 'overlay:fullscreen': ['overlay_fullscreen', 'displayId'],
+    'overlay:done': ['overlay_done', 'payload'], 'overlay:cancel': ['overlay_cancel', 'reason'], 'overlay:fullscreen': ['overlay_fullscreen', 'displayId'],
     'overlay:timer': ['overlay_timer', 'delay'], 'overlay:purpose': ['overlay_purpose', 'purpose'], 'overlay:windowMode': ['overlay_window_mode', 'on'],
     'overlay:pointer': ['overlay_pointer'], 'overlay:color': ['overlay_color', 'hex'], 'overlay:ready': ['overlay_ready'], 'overlay:drawn': ['overlay_drawn'],
     'library:list': ['library_list', 'query'], 'library:get': ['library_get', 'id'], 'library:rename': ['library_rename', 'id', 'title'],

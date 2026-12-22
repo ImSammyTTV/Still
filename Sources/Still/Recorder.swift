@@ -57,7 +57,7 @@ import StillCore
         newSession(); captureRegion = nil; choosing = true; starting = true
         Task {
             do {
-                let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+                let content = try await ScreenCaptureAPI.content()
                 guard let window = content.windows.first(where: { $0.windowID == id }) else {
                     throw NSError(domain: "Still", code: 1, userInfo: [NSLocalizedDescriptionKey: "That window is no longer available. Choose another window to record."])
                 }
@@ -82,7 +82,20 @@ import StillCore
             if self.choosing, !self.starting, !self.recording { self.choosing = false; self.deactivatePicker(); self.onCancel?() }
         }
     }
+    /// macOS or the camera can take the request to start and never answer, which left Still "choosing" with no controls
+    /// on screen. Each start gets its own limit, begun once the user has answered any permission question.
+    private var attempt = 0
+    private func watchStart() {
+        attempt += 1
+        let mine = attempt
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(20))
+            guard let self, self.attempt == mine, self.starting else { return }
+            self.fail(NSError(domain: "Still", code: 5, userInfo: [NSLocalizedDescriptionKey: "macOS didn’t start the recording in time. Try again."]))
+        }
+    }
     private func newSession() {
+        attempt += 1
         metadata = RecordingMetadata(); metadata.cursorIncludedInVideo = false; metadata.presentation = Preferences.shared.recordingPresentation
         metadata.defaultShowCursor = Preferences.shared.recordingCursor; metadata.defaultShowClicks = Preferences.shared.recordingClicks; metadata.defaultShowKeystrokes = Preferences.shared.recordingKeys
         cameraFailed = false; segments = []; cameraSegments = []; completedDuration = 0; elapsed = 0; paused = false; pausing = false; finalizing = false; completedCameraURL = nil; windowID = nil
@@ -108,6 +121,9 @@ import StillCore
                 guard await AVCaptureDevice.requestAccess(for: .audio) else { throw NSError(domain: "Still", code: 1, userInfo: [NSLocalizedDescriptionKey: "Enable microphone access in System Settings or turn off microphone recording."]) }
             }
             if Preferences.shared.recordingKeys, !AXIsProcessTrusted() { _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary) }
+            if Preferences.shared.recordingCamera && !cameraFailed { _ = await AVCaptureDevice.requestAccess(for: .video) }
+            guard starting else { return }
+            watchStart()
             if Preferences.shared.recordingCamera && !cameraFailed {
                 let camera = self.camera ?? CameraRecorder(); self.camera = camera
                 do { try await camera.start(deviceID: Preferences.shared.recordingCameraID); cameraSession = camera.session }
@@ -121,6 +137,8 @@ import StillCore
                     onWarning?("The camera couldn’t restart. Recording continues without the camera: \(error.localizedDescription)")
                 }
             }
+            // Given up on while the camera was starting: it mustn't stay on, and nothing should start now.
+            guard starting else { _ = try? await camera?.stop(); return }
             // HDR: ScreenCaptureKit's canonical HDR stream, 10-bit with the display's full brightness, the same on any Mac.
             let scale = Double(filter.pointPixelScale), config = Preferences.shared.recordingHDR ? SCStreamConfiguration(preset: .captureHDRStreamCanonicalDisplay) : SCStreamConfiguration()
             let originalWidth = max(2, Double(captureRegion?.width ?? filter.contentRect.width)*scale), originalHeight = max(2, Double(captureRegion?.height ?? filter.contentRect.height)*scale)
@@ -136,6 +154,7 @@ import StillCore
             let recordingConfig = SCRecordingOutputConfiguration(); recordingConfig.outputURL = url; recordingConfig.outputFileType = .mp4; recordingConfig.videoCodecType = Preferences.shared.videoCodec.avCodec
             let output = SCRecordingOutput(configuration: recordingConfig, delegate: self), stream = SCStream(filter: filter, configuration: config, delegate: self)
             self.stream = stream; self.output = output; try stream.addRecordingOutput(output); try await stream.startCapture()
+            if self.stream !== stream { try? await stream.stopCapture() } // It started after it was given up on.
         } catch { fail(error) }
     }
     /// Pause was pressed while a resumed segment was still starting; pause as soon as it has.
@@ -168,6 +187,7 @@ import StillCore
     nonisolated func recordingOutputDidStartRecording(_ recordingOutput: SCRecordingOutput) {
         Task { @MainActor in
             guard recordingOutput === self.output else { return }
+            self.attempt += 1
             self.choosing = false; self.starting = false; self.recording = true; self.paused = false
             if self.stopWhenStarted { self.stopWhenStarted = false; self.pauseWhenStarted = false; DispatchQueue.main.async { self.stop() } }
             else if self.pauseWhenStarted { self.pauseWhenStarted = false; DispatchQueue.main.async { self.togglePause() } }
@@ -184,7 +204,8 @@ import StillCore
             self.outputURL = nil; self.segments.append(url); self.completedDuration += duration.isFinite ? duration : 0; self.elapsed = self.completedDuration
             self.stopMonitoring(); self.stream = nil; self.output = nil
             do {
-                if let cameraURL = try await self.camera?.stop() {
+                let camera = self.camera
+                if let cameraURL = try await withTimeLimit(15, "the camera’s video", { () async throws -> URL? in try await camera?.stop() }) {
                     defer { try? FileManager.default.removeItem(at: cameraURL) }
                     let aligned = FileManager.default.temporaryDirectory.appendingPathComponent("Still-camera-aligned-\(UUID()).mp4")
                     try await VideoEngine.trim(cameraURL, start: self.segmentCameraOffset, duration: duration, to: aligned)
@@ -267,9 +288,11 @@ import StillCore
         DiagnosticLog.log("Recorder: \(title) (\((error as NSError).domain) \((error as NSError).code)): \(error.localizedDescription)")
         reset()
         Task {
-            try? await old?.stopCapture()
+            // Neither is waited for long: whatever went wrong may be the very thing that doesn't answer, and what was
+            // recorded still has to be kept and the user told.
+            if let old { try? await withTimeLimit(5, "stopping the recording", { try await old.stopCapture() }) }
             var recoveryURLs = urls
-            if let cameraURL = try? await capturedCamera?.stop() { recoveryURLs.append(cameraURL) }
+            if let cameraURL = try? await withTimeLimit(10, "the camera’s video", { () async throws -> URL? in try await capturedCamera?.stop() }) { recoveryURLs.append(cameraURL) }
             let recovery = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Still/Recovery/\(UUID())", isDirectory: true)
             var count = 0
             for url in Set(recoveryURLs) {
