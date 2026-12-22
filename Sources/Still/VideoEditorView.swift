@@ -467,7 +467,7 @@ struct AtPlayhead<Content: View>: View {
                         let tile = CGRect(x: x, y: l.height - top - l.tileHeight, width: l.tileWidth, height: l.tileHeight)
                         ctx.saveGState(); ctx.addPath(CGPath(roundedRect: tile, cornerWidth: 8, cornerHeight: 8, transform: nil)); ctx.clip(); ctx.interpolationQuality = .high; ctx.draw(image, in: tile); ctx.restoreGState()
                         let line = CTLineCreateWithAttributedString(NSAttributedString(string: shot.label, attributes: [NSAttributedString.Key(kCTFontAttributeName as String): font, NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(srgbRed: 0.96, green: 0.96, blue: 0.97, alpha: 1)]))
-                        ctx.textPosition = CGPoint(x: x + 4, y: tile.minY - l.strip/2 - 5); CTLineDraw(line, ctx)
+                        ctx.textPosition = CGPoint(x: x + 4, y: Double(tile.minY) - l.strip/2 - 5); CTLineDraw(line, ctx)
                     }
                     guard let sheet = ctx.makeImage() else { return nil }
                     let png = try ImageRenderer.libraryData(sheet)

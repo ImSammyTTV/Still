@@ -215,7 +215,7 @@ public enum ImageRenderer {
                 NSGraphicsContext.restoreGraphicsState()
             case .measure:
                 // A line with a short bar across each end and its length in a pill at the middle.
-                let start = p(first), end = p(last), angle = atan2(end.y-start.y, end.x-start.x), bar = max(8, mark.width*3)
+                let start = p(first), end = p(last), angle = atan2(end.y-start.y, end.x-start.x), bar = CGFloat(max(8, mark.width*3))
                 let n = CGPoint(x: -sin(angle)*bar, y: cos(angle)*bar)
                 ctx.move(to: start); ctx.addLine(to: end)
                 ctx.move(to: CGPoint(x: start.x-n.x, y: start.y-n.y)); ctx.addLine(to: CGPoint(x: start.x+n.x, y: start.y+n.y))
