@@ -17,13 +17,16 @@
   @keyframes slide-right { from { transform: translateX(120%); } }
   .card.leaving { transition: transform .22s ease-in, opacity .22s; transform: translateX(-120%); opacity: 0; }
   body.right .card.leaving { transform: translateX(120%); }
-  #media { position: relative; overflow: hidden; background: var(--chrome-deep); border-bottom: 2px solid var(--accent); }
+  #media { position: relative; overflow: hidden; background: var(--chrome-deep); }
+  /* The logo's sunset, as a thin line between the picture and what you can do with it. */
+  #media::after { content: ""; position: absolute; inset: auto 0 0; height: 2px; background: var(--sunset); }
   .media { width: 100%; height: 100%; object-fit: contain; display: block; -webkit-user-drag: none; }
   .badge { position: absolute; right: 8px; bottom: 8px; padding: 2px 7px; border-radius: var(--radius-pill); font-size: var(--text-xs); background: var(--hud); color: var(--on-chrome); }
   .actions { display: flex; align-items: center; justify-content: space-between; padding: 0 6px; cursor: default; }
   .actions button { width: 30px; min-width: 22px; flex: 0 1 30px; height: 26px; border: 0; border-radius: var(--radius-md); background: transparent; color: var(--on-chrome); display: grid; place-items: center; }
   .actions button:hover { background: var(--chrome-surface); }
-  .actions button.primary { width: auto; padding: 0 10px; background: var(--accent); color: var(--accent-text); font-size: var(--text-sm); font-weight: var(--weight-semibold); gap: 5px; display: inline-flex; align-items: center; }
+  /* As wide as its label: it used to be held to an icon's width, with the word spilling over the next button. */
+  .actions button.primary { width: auto; flex: none; padding: 0 10px; background: var(--accent-fill); color: var(--accent-text); font-size: var(--text-sm); font-weight: var(--weight-semibold); gap: 5px; display: inline-flex; align-items: center; }
   .actions svg { width: 15px; height: 15px; }
 </style>
 </head>

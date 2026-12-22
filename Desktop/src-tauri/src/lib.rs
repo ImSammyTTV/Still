@@ -1146,28 +1146,13 @@ fn show_recording_time(app: &AppHandle, seconds: u64, paused: bool) {
     if let Some(stop) = stop { let _ = stop.set_text(menu); }
 }
 
-/// The tray shows a plain ripple glyph, like other menu bar and tray icons: white on a dark taskbar or
-/// panel, black on a light Windows taskbar. Linux panels can be light or dark and don't say which, so there the
-/// white glyph has a dark rim that shows it on either.
+/// The tray shows the app's own icon in colour, drawn bolder for its size: the same one as on the taskbar, and it reads on
+/// light and dark panels alike.
 fn tray_icon() -> tauri::image::Image<'static> {
-    let light = cfg!(windows) && windows_light_taskbar();
-    let bytes: &'static [u8] = if light { include_bytes!("../icons/tray-black.png") }
-        else if cfg!(target_os = "linux") { include_bytes!("../icons/tray-linux.png") } else { include_bytes!("../icons/tray-white.png") };
+    // 32 pixels on Windows, exactly twice or once what its tray shows, so it stays sharp; Linux panels vary and scale down.
+    #[cfg(windows)] let bytes: &'static [u8] = include_bytes!("../icons/tray.png");
+    #[cfg(not(windows))] let bytes: &'static [u8] = include_bytes!("../icons/64x64.png");
     tauri::image::Image::from_bytes(bytes).expect("tray icon")
-}
-/// Windows stores the taskbar's theme in SystemUsesLightTheme (1 = light).
-fn windows_light_taskbar() -> bool {
-    // Read straight from the registry: starting a separate program for it held up Still's start.
-    #[cfg(windows)] {
-        use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
-        let wide = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
-        let (key, value) = (wide(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"), wide("SystemUsesLightTheme"));
-        let (mut data, mut size) = (0u32, std::mem::size_of::<u32>() as u32);
-        let status = unsafe { RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), value.as_ptr(), RRF_RT_REG_DWORD, std::ptr::null_mut(), (&mut data as *mut u32).cast(), &mut size) };
-        return status == 0 && data == 1;
-    }
-    #[allow(unreachable_code)]
-    false
 }
 /// Small grey icons for the tray menu, drawn from the same Lucide set the windows use.
 fn menu_icon(name: &str) -> Option<tauri::image::Image<'static>> {

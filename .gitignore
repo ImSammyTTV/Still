@@ -18,3 +18,4 @@ Desktop/dist/
 *.AppImage
 *.exe
 *.blockmap
+__pycache__/

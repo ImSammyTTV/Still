@@ -20,37 +20,43 @@
   /* Spacing, on a 4px grid. */
   --space-1: 4px; --space-2: 8px; --space-3: 12px; --space-4: 16px; --space-5: 20px; --space-6: 24px; --space-7: 28px;
 
-  /* Graphite accent: neutral highlights that read well in light and dark mode. Text on the accent always
-     uses --accent-text, because the accent lightens in dark mode and then needs dark text. */
-  --accent: #707075;
+  /* Still blue, the colour of the logo's screen: the main action, the selected item and focus. White text on it passes
+     4.5:1 in both appearances. */
+  --accent: #2563ff;
   --accent-text: #ffffff;
+  /* The logo's two gradients. --brand (the screen) is for main buttons and progress; --sunset (what's under the lifted
+     corner) is for one small highlight per window at most. Neither goes behind small text except --accent-fill. */
+  --accent-fill: linear-gradient(180deg, #2e6aff, #1b54f0);
+  --brand: linear-gradient(120deg, #2bd0ff, #2478ff 45%, #5a2cf2);
+  --sunset: linear-gradient(120deg, #ff3d77, #ff7a45 50%, #ffc53d);
+  --headline-end: #2563ff;
   --red: #ff453a;
   --yellow: #ffd60a;
   /* Functional selection colour for handles and window outlines; it must stand out on any screenshot. */
   --selection: #0a84ff;
 
   /* Surfaces */
-  --bg: #f5f5f7;
+  --bg: #f4f7fe;
   --bg-elevated: #ffffff;
   /* Frosted glass for menus and popovers: see-through, with what's behind blurred away. */
-  --frost: rgba(250, 250, 252, 0.72);
+  --frost: rgba(249, 251, 255, 0.76);
   --frost-blur: blur(30px) saturate(1.8);
-  --sidebar: #efeff2;
-  --surface: rgba(0, 0, 0, 0.045);
-  --surface-strong: rgba(0, 0, 0, 0.08);
-  --border: rgba(0, 0, 0, 0.1);
-  --canvas: #e7e7eb;
+  --sidebar: #e8effd;
+  --surface: rgba(24, 58, 150, 0.055);
+  --surface-strong: rgba(24, 58, 150, 0.1);
+  --border: rgba(20, 44, 110, 0.13);
+  --canvas: #e1e8f7;
 
   /* Text: --text-3 is decorative only (dividers, glyphs); readable text uses --text or --text-2. */
-  --text: #1d1d1f;
-  --text-2: rgba(29, 29, 31, 0.68);
-  --text-3: rgba(29, 29, 31, 0.45);
+  --text: #131a2c;
+  --text-2: rgba(19, 26, 44, 0.7);
+  --text-3: rgba(19, 26, 44, 0.45);
 
   /* Always-dark chrome: the capture bar, recording HUD, floating preview and toasts keep the same
      look in both appearances, so they get their own tokens instead of the themed surfaces above. */
-  --chrome: #1e1e20;
-  --chrome-deep: #111113;
-  --hud: rgba(30, 30, 32, 0.92);
+  --chrome: #191d2a;
+  --chrome-deep: #0d1019;
+  --hud: rgba(23, 27, 40, 0.93);
   --chrome-surface: rgba(255, 255, 255, 0.1);
   --chrome-surface-strong: rgba(255, 255, 255, 0.16);
   --chrome-border: rgba(255, 255, 255, 0.12);
@@ -62,19 +68,19 @@
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --bg: #1c1c1e; --bg-elevated: #2c2c2e; --sidebar: #232325; --frost: rgba(40, 40, 43, 0.72);
-    --surface: rgba(255, 255, 255, 0.06); --surface-strong: rgba(255, 255, 255, 0.11); --border: rgba(255, 255, 255, 0.1);
+    --bg: #151925; --bg-elevated: #232939; --sidebar: #1a2030; --frost: rgba(34, 40, 56, 0.76);
+    --surface: rgba(150, 180, 255, 0.075); --surface-strong: rgba(150, 180, 255, 0.14); --border: rgba(150, 180, 255, 0.14);
     --text: #f5f5f7; --text-2: rgba(245, 245, 247, 0.68); --text-3: rgba(245, 245, 247, 0.42);
-    --canvas: #111113;
-    --accent: #98989d; --accent-text: #171719;
+    --canvas: #0c0f18;
+    --accent: #2e6aff; --headline-end: #5c9bff;
   }
 }
 :root[data-theme="dark"] {
-  --bg: #1c1c1e; --bg-elevated: #2c2c2e; --sidebar: #232325; --frost: rgba(40, 40, 43, 0.72);
-  --surface: rgba(255, 255, 255, 0.06); --surface-strong: rgba(255, 255, 255, 0.11); --border: rgba(255, 255, 255, 0.1);
+  --bg: #151925; --bg-elevated: #232939; --sidebar: #1a2030; --frost: rgba(34, 40, 56, 0.76);
+  --surface: rgba(150, 180, 255, 0.075); --surface-strong: rgba(150, 180, 255, 0.14); --border: rgba(150, 180, 255, 0.14);
   --text: #f5f5f7; --text-2: rgba(245, 245, 247, 0.68); --text-3: rgba(245, 245, 247, 0.42);
-  --canvas: #111113;
-  --accent: #98989d; --accent-text: #171719;
+  --canvas: #0c0f18;
+  --accent: #2e6aff; --headline-end: #5c9bff;
 }
 
 * { box-sizing: border-box; }
@@ -85,6 +91,9 @@ button, input, select { font: inherit; color: inherit; }
 ::placeholder { color: var(--text-2); opacity: 1; }
 svg.lucide { width: 16px; height: 16px; stroke-width: 1.8; flex: none; }
 h1, h2, .brand b { font-family: var(--font); font-weight: var(--weight-heading); letter-spacing: -.01em; }
+
+/* A large headline that runs from the text colour into the logo's blue. For 22px and up only. */
+.headline { width: fit-content; background: linear-gradient(100deg, var(--text) 45%, var(--headline-end)); -webkit-background-clip: text; background-clip: text; color: transparent; }
 
 /* Labels: small uppercase captions such as "Update available" and "Capture ready". */
 .label { font-size: 10px; font-weight: var(--weight-semibold); letter-spacing: .08em; text-transform: uppercase; color: var(--text-2); }
@@ -98,7 +107,7 @@ body.linux .titlebar { padding-right: var(--space-3); }
 .btn { transition: filter var(--quick) var(--ease), background-color var(--quick) var(--ease), opacity var(--quick) var(--ease); }
 .btn:hover { filter: brightness(1.12); }
 .btn:active { filter: brightness(0.92); }
-.btn.primary { background: var(--accent); color: var(--accent-text); }
+.btn.primary { background: var(--accent-fill); color: var(--accent-text); box-shadow: 0 1px 2px color-mix(in srgb, var(--accent) 45%, transparent), inset 0 1px 0 rgba(255,255,255,.18); }
 .btn.icon { width: 32px; padding: 0; }
 .btn.plain { background: transparent; }
 .btn.plain:hover { background: var(--surface); }
@@ -146,19 +155,19 @@ input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px
 
 /* Glass: on Windows, Settings, History and the editor sit on Acrylic (set by the app), so their backgrounds
    are translucent and the system material shows through. Other platforms keep the solid colours above. */
-body.win32.glass { --bg: rgba(246, 246, 248, 0.35); --sidebar: rgba(246, 246, 248, 0.2); --bg-elevated: rgba(255, 255, 255, 0.55); }
+body.win32.glass { --bg: rgba(243, 247, 255, 0.5); --sidebar: rgba(214, 227, 255, 0.4); --bg-elevated: rgba(255, 255, 255, 0.66); }
 @media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) body.win32.glass { --bg: rgba(28, 28, 30, 0.35); --sidebar: rgba(35, 35, 37, 0.2); --bg-elevated: rgba(58, 58, 60, 0.5); }
+  :root:not([data-theme="light"]) body.win32.glass { --bg: rgba(20, 25, 38, 0.5); --sidebar: rgba(26, 34, 56, 0.4); --bg-elevated: rgba(52, 62, 90, 0.5); }
 }
-:root[data-theme="dark"] body.win32.glass { --bg: rgba(28, 28, 30, 0.35); --sidebar: rgba(35, 35, 37, 0.2); --bg-elevated: rgba(58, 58, 60, 0.5); }
+:root[data-theme="dark"] body.win32.glass { --bg: rgba(20, 25, 38, 0.5); --sidebar: rgba(26, 34, 56, 0.4); --bg-elevated: rgba(52, 62, 90, 0.5); }
 
 /* Explicit appearance choices must also theme native form controls. */
 :root[data-theme="light"] { color-scheme: light; }
 :root[data-theme="dark"] { color-scheme: dark; }
 @media (prefers-reduced-transparency: reduce) {
-  body.win32.glass { --bg: #f5f5f7; --sidebar: #efeff2; --bg-elevated: #fff; }
-  :root[data-theme="dark"] body.win32.glass { --bg: #1c1c1e; --sidebar: #232325; --bg-elevated: #2c2c2e; }
+  body.win32.glass { --bg: #f4f7fe; --sidebar: #e8effd; --bg-elevated: #fff; }
+  :root[data-theme="dark"] body.win32.glass { --bg: #151925; --sidebar: #1a2030; --bg-elevated: #232939; }
 }
 @media (prefers-reduced-transparency: reduce) and (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) body.win32.glass { --bg: #1c1c1e; --sidebar: #232325; --bg-elevated: #2c2c2e; }
+  :root:not([data-theme="light"]) body.win32.glass { --bg: #151925; --sidebar: #1a2030; --bg-elevated: #232939; }
 }

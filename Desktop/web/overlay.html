@@ -19,13 +19,13 @@
   .bar { position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%); display: none; align-items: center; gap: 4px; height: 44px; padding: 0 6px;
     border-radius: var(--radius-pill); background: var(--hud); color: var(--on-chrome); border: 1px solid var(--chrome-border); box-shadow: 0 10px 34px rgba(0,0,0,.45); cursor: default; }
   body.primary .bar { display: flex; }
-  /* The Still mark, in the accent colour, doubles as the bar's handle. */
+  /* The Still mark, in the logo's blue, doubles as the bar's handle. */
   .brand { display: grid; place-items: center; padding: 0 6px 0 8px; height: 100%; cursor: grab; touch-action: none; }
-  .brand .mark { width: 17px; height: 17px; background: var(--accent); -webkit-mask: url(mark.png) center / contain no-repeat; mask: url(mark.png) center / contain no-repeat; }
+  .brand .mark { width: 18px; height: 18px; background: var(--brand); -webkit-mask: url(mark.png) center / contain no-repeat; mask: url(mark.png) center / contain no-repeat; }
   body.moving-bar, body.moving-bar .brand { cursor: grabbing; }
   .mode { height: 32px; padding: 0 11px; border: 0; border-radius: var(--radius-pill); background: transparent; display: inline-flex; align-items: center; gap: 6px; color: var(--on-chrome); font-size: var(--text-sm); font-weight: var(--weight-medium); }
   .mode:hover { background: var(--chrome-surface); }
-  .mode.active { background: var(--accent); color: var(--accent-text); }
+  .mode.active { background: var(--accent-fill); color: var(--accent-text); }
   .mode svg { width: 15px; height: 15px; }
   .divider { width: 1px; height: 20px; background: var(--chrome-border); margin: 0 4px; }
   .dims { display: inline-flex; align-items: center; gap: 4px; height: 28px; padding: 0 8px; border-radius: var(--radius-pill); background: var(--chrome-surface); }

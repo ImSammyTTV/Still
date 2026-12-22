@@ -33,6 +33,16 @@ for (const file of files) {
   });
 }
 
+// White text on the accent, and on both ends of the main button's gradient, stays readable in both appearances.
+test('text on the accent has a contrast of at least 4.5 to 1', () => {
+  const css = fs.readFileSync(path.join(root, 'Desktop/web/style.css'), 'utf8');
+  const part = (v) => { const c = parseInt(v, 16) / 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; };
+  const light = (hex) => 0.2126 * part(hex.slice(1, 3)) + 0.7152 * part(hex.slice(3, 5)) + 0.0722 * part(hex.slice(5, 7));
+  const colours = [...css.matchAll(/--accent: (#[0-9a-f]{6})/g)].map((m) => m[1]).concat(css.match(/--accent-fill:([^;]*);/)[1].match(/#[0-9a-f]{6}/g));
+  assert.ok(colours.length >= 5);
+  for (const colour of colours) assert.ok(1.05 / (light(colour) + 0.05) >= 4.5, `${colour}: ${(1.05 / (light(colour) + 0.05)).toFixed(2)}`);
+});
+
 test('every page keeps readable text at 11px or larger', () => {
   for (const file of files) {
     const source = fs.readFileSync(path.join(root, file), 'utf8');
