@@ -1,7 +1,11 @@
 name: Verify Still
 on:
+  # A branch with a pull request is checked once, through the pull request: with every push checked too, each change
+  # ran everything twice.
   push:
+    branches: [main]
   pull_request:
+  workflow_dispatch:
 permissions:
   contents: read
 concurrency:
@@ -9,7 +13,10 @@ concurrency:
   cancel-in-progress: true
 jobs:
   native:
-    runs-on: macos-latest
+    # An Intel Mac, not macos-latest: GitHub has been short of Apple silicon ones since November 2026, and a job that waits
+    # 15 minutes without getting one is reported as failed. The app is still built for both, and the release workflow
+    # runs these tests again on macos-latest.
+    runs-on: macos-15-intel
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
