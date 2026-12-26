@@ -15,7 +15,7 @@ jobs:
   native:
     # An Intel Mac, not macos-latest: GitHub has been short of Apple silicon ones since November 2026, and a job that waits
     # 15 minutes without getting one is reported as failed. The app is still built for both, and the release workflow
-    # runs these tests again on macos-latest.
+    # runs these tests again on an Intel Mac with macOS 26.
     runs-on: macos-15-intel
     timeout-minutes: 45
     steps:
