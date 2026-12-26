@@ -9,18 +9,19 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-26, macos-26-intel, macos-15, macos-27]
-        version: [1.2.66]
+        os: [macos-26, macos-26-intel]
+        version: [fixed]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { persist-credentials: false }
       - name: Capture with the released app
         env:
           V: ${{ matrix.version }}
         run: |
           sw_vers
-          curl -fsSLo still.zip "https://github.com/ImSammyTTV/Still/releases/download/v$V/Still-$V-mac-universal.zip"
-          ditto -x -k still.zip /Applications
+          STILL_UNIVERSAL=0 ./scripts/build.sh /Applications/Still.app 2>&1 | tail -3
           for k in studioSetupComplete systemShortcutNoticeDismissed; do defaults write local.sam.Still $k -bool true; done
           defaults write local.sam.Still autoUpdate -bool false
           /Applications/Still.app/Contents/MacOS/Still > app.log 2>&1 & PID=$!
@@ -34,6 +35,8 @@ jobs:
           case "hotkey": key(21, [.maskCommand, .maskShift])
           case "move": for i in 0..<30 { mouse(.mouseMoved, 200+Double(i)*10, 200+Double(i)*8) }
           case "drag": mouse(.leftMouseDown, 300, 300); for i in 0..<30 { mouse(.leftMouseDragged, 300+Double(i)*10, 300+Double(i)*8) }; mouse(.leftMouseUp, 590, 532)
+          case "click": mouse(.leftMouseDown, 490, 432); mouse(.leftMouseUp, 490, 432)
+          case "screen": key(23, [.maskCommand, .maskShift, .maskControl])
           case "return": key(36)
           case "window": key(13)
           default: key(53)
@@ -50,6 +53,10 @@ jobs:
           ./input window; ./input move; sleep 1; check 6-window
           ./input escape; sleep 1; check 7-escape
           open -a /Applications/Still.app still://capture-window; sleep 3; check 8-capture-window
+          ./input move; ./input click; sleep 4; check 9-window-taken
+          ./input screen; sleep 5; check 10-screen-taken
+          ls ~/Library/Application\ Support/Still
+          find ~/Library/Application\ Support/Still -name "*.png" | wc -l
           echo "== output"; cat app.log
           echo "== log"; cat ~/Library/Application\ Support/Still/Logs/still.log || true
           sleep 8

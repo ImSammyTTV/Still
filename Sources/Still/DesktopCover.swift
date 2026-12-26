@@ -10,7 +10,7 @@ import ImageIO
     private var panelsMadeFor: [String] = []
     private var transient = 0
     private var manual = false
-    var windowIDs: Set<CGWindowID> { Set(panels.filter(\.isVisible).map { CGWindowID($0.windowNumber) }) }
+    var windowIDs: Set<CGWindowID> { Set(panels.filter(\.isVisible).compactMap { CGWindowID(exactly: $0.windowNumber) }) }
     func beginCapture() { if Preferences.shared.hideDesktop { transient += 1; update() } }
     func endCapture() { transient = max(0, transient-1); update() }
     func toggle() { manual.toggle(); update() }

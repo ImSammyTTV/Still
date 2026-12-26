@@ -706,7 +706,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let covers = DesktopCover.shared.windowIDs
         for window in NSApp.windows where window.isVisible && !(Preferences.shared.captureOwnWindows && window.level == .normal) {
             // The cover over the desktop icons is meant to be in the picture.
-            if window.windowNumber > 0, covers.contains(CGWindowID(window.windowNumber)) { continue }
+            // `exactly`: since macOS 26 some windows, such as the menu bar icon's, can have a number too big for a CGWindowID,
+            // and a plain conversion then ends the app.
+            if let id = CGWindowID(exactly: window.windowNumber), covers.contains(id) { continue }
             if editors.values.contains(where: { $0 === window }), !steppedAside.contains(where: { $0 === window }) { steppedAside.append(window) }
             window.orderOut(nil)
         }
