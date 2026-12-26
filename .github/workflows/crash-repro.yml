@@ -9,8 +9,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, macos-15-intel]
-        version: [1.2.65, 1.2.66]
+        os: [macos-26, macos-26-intel, macos-15, macos-27]
+        version: [1.2.66]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
@@ -25,15 +25,34 @@ jobs:
           defaults write local.sam.Still autoUpdate -bool false
           /Applications/Still.app/Contents/MacOS/Still > app.log 2>&1 & PID=$!
           sleep 8
-          for action in all-in-one capture-window; do
-            open -a /Applications/Still.app "still://$action"; sleep 10
-            screencapture -x "$action.png" || true
-            if kill -0 $PID 2>/dev/null; then echo "ALIVE after $action"; else echo "DEAD after $action"; break; fi
-            osascript -e 'tell application "System Events" to key code 53' || true; sleep 2
-          done
+          cat > input.swift <<'S'
+          import CoreGraphics
+          import Foundation
+          func mouse(_ t: CGEventType, _ x: Double, _ y: Double) { CGEvent(mouseEventSource: nil, mouseType: t, mouseCursorPosition: CGPoint(x: x, y: y), mouseButton: .left)!.post(tap: .cghidEventTap); usleep(30000) }
+          func key(_ k: CGKeyCode, _ f: CGEventFlags = []) { for d in [true, false] { let e = CGEvent(keyboardEventSource: nil, virtualKey: k, keyDown: d)!; e.flags = f; e.post(tap: .cghidEventTap); usleep(60000) } }
+          switch CommandLine.arguments[1] {
+          case "hotkey": key(21, [.maskCommand, .maskShift])
+          case "move": for i in 0..<30 { mouse(.mouseMoved, 200+Double(i)*10, 200+Double(i)*8) }
+          case "drag": mouse(.leftMouseDown, 300, 300); for i in 0..<30 { mouse(.leftMouseDragged, 300+Double(i)*10, 300+Double(i)*8) }; mouse(.leftMouseUp, 590, 532)
+          case "return": key(36)
+          case "window": key(13)
+          default: key(53)
+          }
+          S
+          swiftc -o input input.swift
+          open -a TextEdit; sleep 2
+          check() { screencapture -x "$1.png" || true; if kill -0 $PID 2>/dev/null; then echo "ALIVE after $1"; else echo "DEAD after $1"; fi; }
+          open -a /Applications/Still.app still://all-in-one; sleep 3; check 1-open
+          ./input move; sleep 1; check 2-move
+          ./input drag; sleep 1; check 3-drag
+          ./input return; sleep 4; check 4-captured
+          ./input hotkey; sleep 3; check 5-hotkey
+          ./input window; ./input move; sleep 1; check 6-window
+          ./input escape; sleep 1; check 7-escape
+          open -a /Applications/Still.app still://capture-window; sleep 3; check 8-capture-window
           echo "== output"; cat app.log
           echo "== log"; cat ~/Library/Application\ Support/Still/Logs/still.log || true
-          sleep 15
+          sleep 8
           for f in ~/Library/Logs/DiagnosticReports/Still*; do echo "== $f"; python3 - "$f" <<'P' || true
           import json,sys
           t=open(sys.argv[1]).read().split("\n",1)[1]; r=json.loads(t)
