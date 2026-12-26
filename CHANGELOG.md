@@ -4,6 +4,11 @@ What changed in each version of Still. The newest is at the top. Each section be
 GitHub, so write for people using Still: what they'll notice, in plain words. Describe Still's own features only: never
 name or compare with other apps or services.
 
+## v1.2.67 — 2026-12-27
+
+- **Capturing a window or the whole screen works again** (Mac). On macOS 26, v1.2.66 closed as soon as you captured a
+  window, the whole screen or the previous area, or started a recording.
+
 ## v1.2.66 — 2026-12-22
 
 - **Captures open right away** (Windows, Linux). The capture overlay waited almost a second before it appeared, then
